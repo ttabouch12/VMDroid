@@ -19,6 +19,7 @@ YES=0; [ "${1:-}" = "--yes" ] && YES=1
 : "${VD_NAME:=Android-Server}"
 : "${VD_MODE:=1536x2048}"           # initial display; each device then resizes it on connect
 : "${VD_GAPPS:=GAPPS}"              # GAPPS (Play Store) or VANILLA
+: "${VD_ANDROID:=13}"               # 13 (official, tested) | 16 (WayDroid-ATV, experimental) | ota | custom
 : "${VD_BUILD_CLIENT:=1}"
 : "${VD_SUNSHINE_URL:=https://github.com/LizardByte/Sunshine/releases/download/v2025.924.154138/sunshine-debian-trixie-amd64.deb}"
 : "${VD_ARTEMIS_BASE:=https://github.com/ClassicOldSong/moonlight-android/releases/download/v20.3.0-experimental.9}"
@@ -30,6 +31,7 @@ ask(){ local v=$1 q=$2 d=${!1:-}; if [ $YES = 0 ]; then read -rp "$q [${d}]: " a
 command -v pct >/dev/null || die "run this on a Proxmox VE host"
 say "VMDroid installer"
 ask CTID "Container ID"; ask CT_STORAGE "Storage for the container disk"; ask CT_BRIDGE "Network bridge"
+ask VD_ANDROID "Android version: 13 = official/tested, 16 = experimental"
 if [ -z "${VD_USER:-}" ]; then ask VD_USER "Sunshine/VMDroid username (devices log in with this)"; fi
 if [ -z "${VD_PASS:-}" ] && [ $YES = 0 ]; then read -rsp "Password: " VD_PASS; echo; fi
 [ -n "${VD_USER:-}" ] && [ -n "${VD_PASS:-}" ] || die "VD_USER and VD_PASS are required"
@@ -131,6 +133,9 @@ VD_BACKEND=$VD_BACKEND
 VD_OUTPUT=$VD_OUTPUT
 VD_CARD=$VD_CARD
 VD_GAPPS=$VD_GAPPS
+VD_ANDROID=$VD_ANDROID
+VD_SYSTEM_OTA=${VD_SYSTEM_OTA:-}
+VD_VENDOR_OTA=${VD_VENDOR_OTA:-}
 VD_BUILD_CLIENT=$VD_BUILD_CLIENT
 VD_SUNSHINE_URL=$VD_SUNSHINE_URL
 VD_ARTEMIS_BASE=$VD_ARTEMIS_BASE

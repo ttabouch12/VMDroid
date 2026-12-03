@@ -46,8 +46,20 @@ CAP=$([ "$VD_BACKEND" = drm ] && echo kms || echo wlr)
 sed -e "s/@NAME@/$VD_NAME/" -e "s/@CAPTURE@/$CAP/" "$SRC"/config/sunshine.conf.in > /root/.config/sunshine/sunshine.conf
 systemctl daemon-reload
 
-step "5/10 Android image (LineageOS + ${VD_GAPPS:-GAPPS}; first run downloads ~1 GB)"
-if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then waydroid init -s "${VD_GAPPS:-GAPPS}" 2>&1 | tail -3; fi
+step "5/10 Android image (Android ${VD_ANDROID:-13}, ${VD_GAPPS:-GAPPS}; first run downloads ~1 GB)"
+if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then
+  case "${VD_ANDROID:-13}" in
+    13)  waydroid init -s "${VD_GAPPS:-GAPPS}" 2>&1 | tail -3 ;;                       # official Waydroid OTA (LineageOS 20) — tested
+    16)  waydroid init -f -c https://waydroid-atv.github.io/ota/a16-qpr2/system \
+                          -v https://waydroid-atv.github.io/ota/a16-qpr2/vendor \
+                          -r lineage -s "${VD_GAPPS:-GAPPS}" 2>&1 | tail -3 ;;          # WayDroid-ATV (LineageOS 23.2) — experimental
+    ota) waydroid init -f -c "$VD_SYSTEM_OTA" -v "$VD_VENDOR_OTA" -r lineage -s "${VD_GAPPS:-GAPPS}" 2>&1 | tail -3 ;;
+    custom)                                                                            # e.g. Android 14: system.img + vendor.img
+      [ -f /etc/waydroid-extra/images/system.img ] || { echo "put system.img/vendor.img in /etc/waydroid-extra/images first"; exit 1; }
+      waydroid init -f 2>&1 | tail -3 ;;
+    *) echo "unknown VD_ANDROID=${VD_ANDROID}"; exit 1 ;;
+  esac
+fi
 P=/var/lib/waydroid/waydroid_base.prop
 while read -r line; do
   [[ -z "$line" || "$line" == \#* ]] && continue
@@ -56,7 +68,7 @@ done < "$SRC"/config/waydroid.props
 systemctl enable --now waydroid-container >/dev/null 2>&1
 
 step "6/10 ARM app support (libhoudini)"
-if ! grep -q libhoudini "$P"; then
+if [ "${VD_ANDROID:-13}" = 13 ] && ! grep -q libhoudini "$P"; then   # community 14/16 builds ship their own translation
   [ -d /opt/waydroid_script ] || git clone -q --depth 1 https://github.com/casualsnek/waydroid_script /opt/waydroid_script
   cd /opt/waydroid_script
   [ -d venv ] || { python3 -m venv venv && venv/bin/pip install -q -r requirements.txt; }

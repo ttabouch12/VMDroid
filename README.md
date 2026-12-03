@@ -1,103 +1,221 @@
 # VMDroid
 
-Run Android apps on a Proxmox server and use them on any phone or tablet as if they were installed there.
-The server does the heavy work (rendering, apps, storage); the device only decodes a video stream and sends touch.
+**Give old tablets and phones a second life.** VMDroid runs Android apps on a home server (Proxmox) and streams
+them to any Android device on your network, so they feel installed there. The old device only decodes video and
+sends touches; the server does the work. A 2016 tablet with a beautiful AMOLED screen can run today's apps smoothly
+at its native resolution.
 
-- **Per-app home-screen icons** that open straight into the app on the server
-- **Native feel**: real multi-touch, device Back / Home / Recents forwarded to the server, accessibility button to leave
-- **Any device**: the server's Android screen resizes to each device's resolution and density on connect
-- **One Android, many devices**: one device at a time with automatic hand-off, same apps and data everywhere
-- **Hardware all the way**: Intel iGPU renders Android and encodes HEVC, zero-copy capture from a virtual display
-- **Hands-free setup**: one script on the Proxmox host builds everything
+<!-- Screenshots coming soon: tablet home, app drawer, Aurora Store, companion app, phone layout (docs/screenshots/) -->
+
+## What you get
+
+- **App icons on the device's own home screen** that open straight into that app on the server
+- **Native feel**: real multi-touch, the device's Back / Home / Recents keys work inside the streamed Android,
+  and an accessibility button takes you back to the device
+- **Any screen**: the server's Android resizes to each device's resolution and density when it connects
+- **One Android for all your devices**: same apps and data everywhere; the device you pick up takes over the stream
+- **Hardware all the way**: the server's Intel iGPU renders Android and encodes HEVC; the device decodes in hardware
+- **One-command server install** on Proxmox, plus a `vmdroid` command to manage it
+- **Aurora Store** preinstalled for installing apps without a Google account (Play Store also included)
+
+## How it works
 
 ```
- tablet / phone                         Proxmox host ── privileged LXC (Debian 13)
- ┌──────────────────────┐               ┌─────────────────────────────────────────────┐
- │ VMDroid (companion)  │──UDP/HTTP────▶│ navkeyd   keys, app launch, icons, hand-off  │
- │  icons, keys, exit,  │               │ Waydroid  Android 13 (LineageOS 20 + GApps)  │
- │  pairing, hand-off   │               │ Sway      on a forced-on HDMI port (KMS)      │
- │ Artemis (Moonlight)  │◀═HEVC/60fps═══│ Sunshine  kms capture → VA-API HEVC           │
- │  hw decode, touch    │══touch═══════▶│ touchproxy  clean multitouch → Sway → Android│
- └──────────────────────┘               └─────────────────────────────────────────────┘
+ old tablet / phone                         Proxmox host ── privileged LXC (Debian 13)
+ ┌────────────────────────┐                ┌──────────────────────────────────────────────┐
+ │ VMDroid (companion)    │──UDP / HTTP───▶│ navkeyd     keys, app launch, icons, hand-off │
+ │  icons · keys · exit   │                │ Waydroid    Android 13 (LineageOS 20 + GApps) │
+ │  pairing · hand-off    │                │ Sway        on a forced-on HDMI port (KMS)     │
+ │ Artemis (Moonlight)    │◀══HEVC 60 fps══│ Sunshine    KMS capture → VA-API HEVC          │
+ │  hw decode · touch     │═══touch ══════▶│ touchproxy  clean multitouch → Sway → Android │
+ └────────────────────────┘                └──────────────────────────────────────────────┘
 ```
 
-## Requirements
+1. **Waydroid** runs a full Android in a container on the server, rendered by the Intel iGPU through Mesa.
+2. **Sway** shows Android fullscreen on an unused HDMI port that is switched on in software (no cable, no dummy plug).
+   This gives a real display with real 60 Hz timing.
+3. **Sunshine** captures that display straight from GPU memory (zero-copy KMS capture) and encodes HEVC with Quick Sync.
+4. **Artemis** (a Moonlight fork) on the device decodes it in hardware and sends multi-touch back.
+5. **VMDroid** on the device adds what streaming apps don't have: home-screen icons per app, forwarding of the
+   navigation keys, an exit button, automatic pairing and device hand-off. On the server, `navkeyd` launches apps
+   inside Android, `touchproxy` cleans up the virtual touchscreen, and `vmdroid-setres` resizes Android for
+   each device.
 
-- Proxmox VE 8/9 with an **Intel iGPU** (tested: i5-8250U / UHD 620, Proxmox 9.3, kernel 7.0)
-- A free HDMI port on the iGPU is used as a virtual screen (no cable). Without one it falls back to a headless display (more CPU).
-- ~50 GB disk, 8 GB RAM for the container
-- Clients: Android 8+ (Artemis needs Android 8+, multitouch works best on 10+)
+## Tested setup and performance
 
-## Install the server
+**Server**: mini PC with Intel Core i5-8250U (4 cores / 8 threads, 15 W), Intel UHD 620, 16 GB RAM,
+Proxmox VE 9.3.1 (kernel 7.0.14). The container gets 6 cores, 8 GB RAM and 48 GB of disk. Android 13
+(Waydroid 1.6.3, LineageOS 20 + GApps), Sunshine 2025.924.
 
-On the Proxmox host as root:
+**Client**: Samsung Galaxy Tab S2 9.7 (SM-T813, Snapdragon 652, 2048×1536 Super AMOLED) running LineageOS 21
+(Android 14), on 5 GHz Wi-Fi (866 Mbps link).
+
+Measured on that setup:
+
+| | |
+|---|---|
+| Server Android rendering | 60 fps while scrolling, 0 janky frames, frame time ≤ 11 ms |
+| Capture + encode on the server | ≈ 12–15 ms (HEVC, VA-API) |
+| Network (5 GHz LAN) | 5–7 ms, 0 % frames lost |
+| Hardware decode on the tablet | ≈ 9–10 ms |
+| Frames shown on the tablet at 1152×1536 | 59–60 fps, < 1 % repeated |
+| Frames shown on the tablet at native 2048×1536 | ≈ 51 fps (the Snapdragon 652 decoder is the limit) |
+| Touch rate reaching Android | ≈ 90 events/s |
+| Sunshine CPU use while streaming | ≈ 10–20 % of one core |
+
+### The good
+
+- It feels like a local app: smooth 60 fps scrolling, touch responds immediately, and the keys work as expected.
+- The old device stays cool and its battery lasts, because it only decodes video.
+- Every device gets current apps and a current Android, whatever it runs itself.
+- Adding a device takes a couple of minutes.
+
+### The bad
+
+- **LAN only for now.** Over the internet you'd need a VPN; built-in support is planned.
+- **One device at a time.** Picking up another device ends the stream on the first one.
+- **Play Integrity / DRM**: banking apps and some streaming apps refuse to run in Waydroid.
+- **ARM-only apps** run through libhoudini translation; most work, some games don't.
+- **No camera, microphone, vibration or sensors** from the device yet (planned).
+- **Old SoCs** can't always decode the full native resolution at 60 fps; use 0.75× there (see the table above).
+- **Hardware**: built and tested on an Intel iGPU. AMD may work but is untested; NVIDIA isn't supported by Waydroid.
+
+## Install the server (Proxmox)
+
+You need Proxmox VE 8 or 9 with an Intel iGPU, plus about 50 GB of disk and 8 GB of RAM to give the container.
+A free HDMI port on the iGPU is used as the virtual screen. Without one, the installer falls back to a headless
+display, which uses more CPU.
+
+On the Proxmox host, as root:
 
 ```bash
-git clone https://github.com/<you>/vmdroid && cd vmdroid
-bash install.sh                      # asks for container ID, storage, login
-# or hands-free:
-cp vmdroid.conf.example vmdroid.conf && nano vmdroid.conf
-VD_PASS='your-password' bash install.sh --yes
+apt install -y git
+git clone https://github.com/ttabouch12/VMDroid && cd VMDroid
+bash install.sh
 ```
 
-The first run downloads the Android image (~1 GB) and the Android SDK to build the companion app, so it takes a while.
-Re-running `install.sh` (or `vmdroid update`) repairs/updates an existing install without losing data.
+The installer asks for a container ID, storage, network bridge, Android version and a login. To run it with no
+questions:
 
-## Add a device
+```bash
+cp vmdroid.conf.example vmdroid.conf     # edit the values
+VD_PASS='choose-a-password' bash install.sh --yes
+```
 
-1. On the device open `http://<server-ip>:47556/apk/vmdroid.apk` and install **VMDroid**
-2. Open VMDroid → **Find automatically** → enter the login you chose → **Save**
-3. **Install Artemis** (downloaded from your server; the right build for the device's CPU is picked)
-4. **Enable the accessibility service** "VMDroid keys and exit button"
-5. **Pair automatically** — VMDroid adds the server in Artemis, reads the PIN and confirms it with your login
-6. In Artemis › Settings: resolution = the value VMDroid shows (native, or 0.75× on older devices), Frame pacing **Balanced**, **LFR on**, codec **HEVC**, Auto-Invert **off**
-7. **Choose server apps to add…** → pick the apps you want on the home screen
+The first run takes 20–40 minutes, mostly downloading the Android image (~1 GB) and the Android SDK used to build
+the companion app. Running `install.sh` again updates or repairs an existing install and keeps its data.
 
-### Using it
+### Choosing the Android version
 
-| Device action | Effect |
+| `VD_ANDROID` | Image | Status |
+|---|---|---|
+| `13` (default) | Official Waydroid image, LineageOS 20 | **Tested.** Everything in this README was measured on it. |
+| `16` | [WayDroid-ATV](https://github.com/WayDroid-ATV/waydroid-builds), LineageOS 23.2 | Experimental. Its maintainer notes weaker support for ARM-only apps. |
+| `ota` | Your own OTA: set `VD_SYSTEM_OTA` and `VD_VENDOR_OTA` | Advanced |
+| `custom` | Put `system.img` and `vendor.img` in `/etc/waydroid-extra/images` (for example the WayDroid-ATV Android 14 builds) | Advanced |
+
+## Set up a device (Android)
+
+| Device runs | What works |
 |---|---|
-| Tap a VMDroid icon | Opens that app on the server and shows it (another device's stream is handed off) |
-| Back / Home / Recents | Go to the server's Android while streaming |
+| **Android 8 or newer** | Everything: VMDroid companion and Artemis |
+| **Android 5.0 to 7.1** | Streaming with Artemis or [Moonlight](https://github.com/moonlight-stream/moonlight-android) 12.x. Pair from the app and open the "Android" entry. No per-app icons or key forwarding. |
+| **Android 4.1 to 4.4** | Older Moonlight releases (12.0.x) can still stream the "Android" entry |
+
+On Android 8 or newer:
+
+1. Open `http://<server-ip>:47556/apk/vmdroid.apk` in the browser and install **VMDroid**. Allow installing from
+   unknown sources when asked.
+2. Open VMDroid, tap **Find automatically**, enter the login you chose during the server install, then **Save**.
+3. Tap **Install / update Artemis from the server**. The right build for the device's CPU is picked for you.
+4. Tap **Open Accessibility settings** and enable **VMDroid keys and exit button**.
+5. Tap **Pair automatically**. VMDroid adds the server in Artemis, reads the PIN and confirms it with your login.
+6. In **Artemis › Settings**, set:
+   - **Resolution**: Custom, using the value VMDroid shows (native, or 0.75× on older devices)
+   - **Frame pacing**: Balanced, with **LFR** on
+   - **Codec**: HEVC
+   - **Auto Invert Resolution**: off
+7. Back in VMDroid, tap **Choose server apps to add…** and pick the apps you want on the home screen.
+
+### Daily use
+
+| On the device | What happens |
+|---|---|
+| Tap a VMDroid icon | That app opens on the server and appears on this device. If another device was streaming, this one takes over. |
+| Back / Home / Recents | Act inside the server's Android |
 | Long-press Back / Home / Recents | Act on the device itself |
-| Accessibility button | Leave the stream (session keeps running, re-entry is instant) |
+| Accessibility button | Leaves the stream. The session keeps running, so coming back is instant. |
 
 ## Manage the server
 
 ```
-vmdroid status            services, Android state, active device
-vmdroid logs [service]    e.g. vmdroid logs navkeyd
-vmdroid restart           restart Android + streaming
-vmdroid install-apk X.apk install an APK into the server's Android (Aurora Store is preinstalled)
-vmdroid setres 1080 2340  force a screen size
-vmdroid password U P      change the login
-vmdroid update [repo]     push a newer version and re-run setup
-vmdroid backup [dir]      snapshot the container
+vmdroid status             services, Android state, last device
+vmdroid logs [service]     for example: vmdroid logs navkeyd
+vmdroid restart            restart Android and the streaming services
+vmdroid install-apk X.apk  install an app into the server's Android
+vmdroid setres 1080 2340   force a screen size (and optionally a density)
+vmdroid password USER PASS change the device login
+vmdroid update [repo-dir]  push a newer VMDroid and re-run setup
+vmdroid backup [dir]       snapshot the container
 vmdroid help
 ```
 
-## Tuning notes (what made it smooth)
+## What made it smooth
 
-- **Zero-copy capture**: `capture = kms` on a forced-on HDMI connector. Headless + `wlr` capture copied every frame through the CPU (~20 fps while dragging).
-- **Touch proxy**: Sunshine's virtual touchscreen also advertises `BTN_LEFT`, so wlroots turned every touch into a mouse drag too (short / reversed / ignored flings). `touchproxy` grabs it and re-emits pure multitouch.
-- **Single Android window**: apps are started with `am start` over adb inside the full UI, so Android's own Home/Recents work (Waydroid's `app launch` opens separate windows).
-- **Client pacing**: on older SoCs use Artemis *Balanced* + *LFR*; Snapdragon 652 at native 1536×2048 dropped to ~51 fps, at 1152×1536 it holds 59–60.
-- `debug.velocitytracker.strategy=lsq2` for steadier flings.
+These are the problems we hit while tuning, in case you build something similar:
 
-## Layout
+- **CPU copy in screen capture.** A headless compositor with `wlr` capture copied every frame through the CPU and
+  managed about 20 fps while dragging. Forcing an unused HDMI port on and capturing with `kms` made it zero-copy.
+  Sunshine's CPU use dropped from about 60 % to about 14 %.
+- **Touches also arriving as mouse drags.** Sunshine's virtual touchscreen also reports a mouse button, so wlroots
+  delivered every touch twice, once as a touch and once as a mouse drag. That caused short, reversed and ignored
+  flings. `touchproxy` takes the device over and re-sends pure multi-touch.
+- **Home and Recents only in one window.** Waydroid's `app launch` opens each app in its own window, which breaks
+  Android's own Home and Recents. Starting apps with `am start` over the internal adb link keeps everything in one
+  Android window.
+- **Frame pacing on old SoCs.** Artemis *Balanced* pacing with *LFR* gave 59 fps on the Tab S2. *Smoothest video*
+  and *lowest latency* dropped frames while the finger was on the screen.
+- **Flings.** `debug.velocitytracker.strategy=lsq2` gives steadier fling speed from streamed touch.
+
+## Roadmap
+
+- Use it away from home (VPN or relay), not just on the LAN
+- Device camera, microphone, vibration and sensors in the server's Android
+- Interactive installer menus (like Pi-hole's) for Android version, disk, RAM and CPU
+- Applying the recommended Artemis settings automatically
+- Companion features (icons, keys) on Android 5–7
+
+## Repository layout
 
 ```
-install.sh              host installer (LXC, modules, virtual display, runs ct-setup)
-vmdroid                 host management CLI
-server/ct-setup.sh      container setup (idempotent)
+install.sh              host installer: container, kernel modules, virtual display, runs ct-setup
+vmdroid                 host management command
+vmdroid.conf.example    settings for a hands-free install
+server/ct-setup.sh      container setup (safe to re-run)
 server/bin/             navkeyd, touchproxy, vmdroid-setres, gen-sunshine-apps
 server/systemd/         services
-server/config/          sway / sunshine templates, waydroid props, libinput quirk
-client/                 companion app source (plain SDK build, no Gradle)
+server/config/          Sway / Sunshine templates, Waydroid properties, libinput quirk
+client/                 companion app source (built with the plain SDK tools, no Gradle)
 ```
 
-## Known limits
+## Credits
 
-- One active device at a time (others are handed off).
-- Apps that need Play Integrity / DRM (banking, some streaming apps) won't run in Waydroid.
-- ARM-only apps run through libhoudini translation; most work, some games don't.
+VMDroid ties together a lot of excellent open-source work:
+
+- [Waydroid](https://waydro.id): Android in a Linux container
+- [LineageOS](https://lineageos.org): the Android build Waydroid runs
+- [Sunshine](https://github.com/LizardByte/Sunshine) by LizardByte: the streaming host
+- [Moonlight](https://github.com/moonlight-stream/moonlight-android): the streaming protocol and client
+- [Artemis](https://github.com/ClassicOldSong/moonlight-android) by ClassicOldSong: the Moonlight fork used on the
+  devices, including the LFR low-latency mode. ClassicOldSong also wrote [Apollo](https://github.com/ClassicOldSong/Apollo).
+- [Sway](https://swaywm.org) / [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots): the compositor
+- [waydroid_script](https://github.com/casualsnek/waydroid_script) by casualsnek: libhoudini ARM translation
+- [WayDroid-ATV builds](https://github.com/WayDroid-ATV/waydroid-builds): the newer Android images offered as options
+- [Aurora Store](https://gitlab.com/AuroraOSS/AuroraStore): Play Store client without a Google account
+- [PipeWire](https://pipewire.org), [Mesa](https://mesa3d.org), Intel's media driver,
+  [python-evdev](https://github.com/gvalkov/python-evdev) and [Proxmox VE](https://www.proxmox.com)
+- [scrcpy](https://github.com/Genymobile/scrcpy): the inspiration for the virtual-display idea
+
+VMDroid's own code (the scripts, the server services and the companion app) is MIT-licensed.
+Artemis, Moonlight, Sunshine and Waydroid keep their own licenses. The installer downloads them from their own
+projects and doesn't bundle them.

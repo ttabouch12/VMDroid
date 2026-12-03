@@ -10,4 +10,8 @@ VD_NAME=Android-Server
 VD_USER=admin
 # VD_PASS=change-me        # or pass VD_PASS=... on the command line
 VD_GAPPS=GAPPS             # GAPPS = with Play Store, VANILLA = without
+VD_ANDROID=13              # 13 = official Waydroid image (tested)
+                           # 16 = WayDroid-ATV LineageOS 23.2 (experimental, weaker ARM app support)
+                           # ota = your own OTA: set VD_SYSTEM_OTA / VD_VENDOR_OTA
+                           # custom = put system.img + vendor.img in /etc/waydroid-extra/images (e.g. Android 14 builds)
 VD_BUILD_CLIENT=1          # build the companion APK on the server

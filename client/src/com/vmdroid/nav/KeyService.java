@@ -54,21 +54,29 @@ public class KeyService extends AccessibilityService {
     }
 
     // ---------------------------------------------------------------- streaming detection + keys
+    static volatile String fgPkg = "", fgClass = "";
+
+    /** True when a Moonlight/Artemis stream window is the focused app window (ignores overlays such as the a11y button). */
     boolean streaming() {
         try {
-            AccessibilityNodeInfo r = getRootInActiveWindow();
-            if (r == null || r.getPackageName() == null) return false;
-            String p = r.getPackageName().toString();
-            if (!p.startsWith("com.limelight")) return false;
-            return !r.findAccessibilityNodeInfosByViewId(p + ":id/surfaceView").isEmpty()
-                || !r.findAccessibilityNodeInfosByViewId(p + ":id/performanceOverlayBig").isEmpty();
-        } catch (Exception e) { return false; }
+            for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) {
+                if (w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION || !w.isFocused()) continue;
+                AccessibilityNodeInfo r = w.getRoot();
+                if (r == null || r.getPackageName() == null) continue;
+                String p = r.getPackageName().toString();
+                if (!p.startsWith("com.limelight")) return false;
+                if (!r.findAccessibilityNodeInfosByViewId(p + ":id/surfaceView").isEmpty()) return true;
+            }
+        } catch (Exception ignored) {}
+        return fgPkg.startsWith("com.limelight") && fgClass.endsWith(".Game");
     }
 
     @Override protected boolean onKeyEvent(KeyEvent ev) {
         int k = ev.getKeyCode();
         if (k != KeyEvent.KEYCODE_BACK && k != KeyEvent.KEYCODE_HOME && k != KeyEvent.KEYCODE_APP_SWITCH) return false;
-        if (!streaming()) return false;
+        boolean st = streaming();
+        if (ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) Log.i(TAG, "key " + k + " streaming=" + st + " fg=" + fgPkg + "/" + fgClass);
+        if (!st) return false;
         if (ev.getAction() == KeyEvent.ACTION_DOWN) {
             if (ev.getRepeatCount() == 0) { downAt = ev.getEventTime(); downKey = k; }
             return true;
@@ -91,6 +99,11 @@ public class KeyService extends AccessibilityService {
     static void startPairing() { pairing = true; pairStatus = "Opening Artemis…"; if (instance != null) instance.pinSent = false; }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+        if (e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.getPackageName() != null) {
+            String p = e.getPackageName().toString(), c = e.getClassName() == null ? "" : e.getClassName().toString();
+            if (p.startsWith("com.limelight")) { if (c.startsWith("com.limelight")) { fgPkg = p; fgClass = c; } }
+            else if (!p.equals("android") && !p.equals("com.android.systemui") && !p.equals(getPackageName())) { fgPkg = p; fgClass = c; }
+        }
         if (!pairing || e.getPackageName() == null || !e.getPackageName().toString().startsWith("com.limelight")) return;
         long now = System.currentTimeMillis();
         if (now - lastAction < 900) return;

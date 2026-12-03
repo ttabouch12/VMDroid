@@ -1,0 +1,13 @@
+#!/bin/bash
+# Runs before waydroid-container starts. Gives Android a fake LED-class vibrator inside its own
+# namespace only: Waydroid's vibrator HAL writes duration/activate there, navkeyd watches the files
+# and forwards vibrations to the streaming device. The container's own /sys is not touched.
+D=/run/vmdroid/leds
+mkdir -p $D/vibrator
+for f in activate duration state brightness trigger; do [ -f $D/vibrator/$f ] || echo 0 > $D/vibrator/$f; done
+echo 255 > $D/vibrator/max_brightness
+chmod 777 $D/vibrator; chmod 666 $D/vibrator/*
+N=/var/lib/waydroid/lxc/waydroid/config_nodes
+L="lxc.mount.entry = $D sys/class/leds none bind,optional 0 0"
+[ -f "$N" ] && ! grep -qF "$L" "$N" && echo "$L" >> "$N"
+exit 0

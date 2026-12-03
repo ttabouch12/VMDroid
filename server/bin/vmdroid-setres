@@ -1,17 +1,24 @@
 #!/bin/bash
 # vmdroid-setres: size the virtual display + Android density for the connecting client.
-# Called by Sunshine (global_prep_cmd) with SUNSHINE_CLIENT_WIDTH/HEIGHT, or manually:
-#   vmdroid-setres W H [DENSITY]
+# Called by Sunshine (global_prep_cmd) with SUNSHINE_CLIENT_WIDTH/HEIGHT, by navkeyd when a device's
+# stream window appears (per-device profile), or manually:   vmdroid-setres W H [DENSITY]
 . /etc/vmdroid.env
 export XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
 W=${1:-$SUNSHINE_CLIENT_WIDTH}; H=${2:-$SUNSHINE_CLIENT_HEIGHT}
 { [ -z "$W" ] || [ -z "$H" ]; } && exit 0
-PROF=/var/lib/vmdroid/active.json
-read -r PW PH DPI < <(python3 -c "
-import json
-try: p=json.load(open('$PROF')); print(p['w'],p['h'],p['dpi'])
-except Exception: print(0,0,0)")
+S=/var/lib/vmdroid; PROF=$S/active.json; mkdir -p $S/devices
+read -r ID PW PH DPI OVR < <(python3 - "$PROF" "$S/devices" <<'PY'
+import json, sys
+try: p = json.load(open(sys.argv[1]))
+except Exception: p = {}
+o = 0
+try: o = json.load(open(f"{sys.argv[2]}/{p['id']}.json")).get("density") or 0
+except Exception: pass
+print(p.get("id", "-"), p.get("w", 0), p.get("h", 0), p.get("dpi", 0), o)
+PY
+)
 if [ -n "$3" ]; then DENS=$3
+elif [ "$OVR" -gt 0 ]; then DENS=$OVR
 elif [ "$DPI" -gt 0 ]; then
   # keep the device's own dp size: density scales with stream / physical size
   DENS=$(python3 -c "print(round($DPI*min($W,$H)/min($PW,$PH)))")
@@ -25,4 +32,16 @@ swaymsg -s "$SOCK" -- output "$OUT" mode --custom "${W}x${H}@60Hz" >/dev/null
 ADB=/opt/android-sdk/platform-tools/adb; [ -x "$ADB" ] || ADB=adb
 T=$(waydroid status | awk '/IP address/{print $3}'):5555
 $ADB connect "$T" >/dev/null 2>&1; $ADB -s "$T" shell wm density "$DENS" >/dev/null 2>&1
-echo "$(date -Is) setres ${W}x${H} density=$DENS (device ${PW}x${PH}@${DPI})" >> /var/log/vmdroid.log
+# remember what was applied; a Sunshine launch (no args) also records the requested size for that device
+python3 - "$S" "$ID" "$W" "$H" "$DENS" "$OVR" "${1:+manual}" <<'PY'
+import json, sys, time, os
+s, i, w, h, d, ovr, manual = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
+json.dump({"id": i, "w": w, "h": h, "density": d, "density_override": ovr or None, "ts": int(time.time())}, open(f"{s}/applied.json", "w"))
+if not manual:
+    json.dump({"w": w, "h": h, "ts": time.time()}, open(f"{s}/last_req.json", "w"))
+    f = f"{s}/devices/{i}.json"
+    try: p = json.load(open(f))
+    except Exception: p = {"id": i}
+    if i != "-": p["last_w"], p["last_h"] = w, h; json.dump(p, open(f, "w"), indent=1)
+PY
+echo "$(date -Is) setres ${W}x${H} density=$DENS (device $ID ${PW}x${PH}@${DPI})" >> /var/log/vmdroid.log

@@ -14,7 +14,8 @@ public class Launch extends Activity {
         super.onCreate(b);
         final String pkg = getIntent().getStringExtra("pkg");
         final SharedPreferences p = Cfg.p(this);
-        final String host = Cfg.host(this);
+        final String host = Cfg.live(this);
+        LinkService.start(this, true);
         if (host.isEmpty() || Cfg.artemisPkg(this) == null) {
             startActivity(new Intent(this, Main.class)); finish(); return;
         }
@@ -37,6 +38,11 @@ public class Launch extends Activity {
                 openStream();
             });
         }).start();
+    }
+
+    @Override public void onWindowFocusChanged(boolean f) {
+        super.onWindowFocusChanged(f);
+        if (f) LinkService.pushClipboard(this);   // copy on this device, open a server app, paste there
     }
 
     void openStream() {

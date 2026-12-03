@@ -28,6 +28,11 @@ final class Cfg {
 
     static SharedPreferences p(Context c) { return c.getSharedPreferences("p", 0); }
     static String host(Context c) { return p(c).getString("host", ""); }
+    /** Second address for the same server, e.g. its Tailscale IP, used when the home address does not answer. */
+    static String remoteHost(Context c) { return p(c).getString("host_remote", ""); }
+    static String[] hosts(Context c) { return new String[]{host(c), remoteHost(c)}; }
+    /** The address the server link is currently using (falls back to the home address). */
+    static String live(Context c) { String l = LinkService.liveHost; return l != null && LinkService.connected ? l : host(c); }
 
     static String deviceId(Context c) {
         String id = p(c).getString("devid", null);

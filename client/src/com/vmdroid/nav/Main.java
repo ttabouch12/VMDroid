@@ -35,7 +35,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Setup wizard + control panel. */
 public class Main extends Activity {
-    EditText host, user, pass;
+    EditText host, user, pass, remote;
+    TextView sLink;
     TextView status, sArtemis, sAccess, sPair, sDevice;
     final Handler h = new Handler(Looper.getMainLooper());
     final List<ShortcutInfo> pinQueue = new ArrayList<>();
@@ -74,6 +75,12 @@ public class Main extends Activity {
         l.addView(button("Choose server apps to add…", v -> chooseApps()));
         l.addView(button("Open the full Android desktop", v -> startActivity(new Intent(this, Launch.class).putExtra("pkg", ""))));
 
+        title(l, "7 · Phone features");
+        sLink = text(l, "");
+        l.addView(button("Allow microphone + notifications", v -> askPerms()));
+        remote = edit(l, "Away-from-home address (Tailscale IP, optional)", Cfg.remoteHost(this), InputType.TYPE_CLASS_TEXT);
+        l.addView(button("Check connection speed", v -> speedTest()));
+
         title(l, "This device");
         sDevice = text(l, "");
         status = text(l, "");
@@ -82,25 +89,92 @@ public class Main extends Activity {
 
     @Override protected void onResume() {
         super.onResume(); refresh();
+        if (!Cfg.host(this).isEmpty()) LinkService.start(this, true);
+        h.removeCallbacks(tick); h.postDelayed(tick, 2000);
         if (!pinQueue.isEmpty()) h.postDelayed(this::pinNext, 400);
     }
 
+    @Override public void onWindowFocusChanged(boolean f) {
+        super.onWindowFocusChanged(f);
+        if (f) LinkService.pushClipboard(this);
+    }
+
+    void askPerms() {
+        java.util.List<String> want = new java.util.ArrayList<>();
+        want.add(android.Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
+        requestPermissions(want.toArray(new String[0]), 3);
+    }
+    @Override public void onRequestPermissionsResult(int c, String[] p, int[] r) { LinkService.start(this, true); refresh(); }
+
+    final Runnable tick = new Tick(this);
+    static final class Tick implements Runnable {
+        final Main m;
+        Tick(Main m) { this.m = m; }
+        public void run() { m.linkStatus(); m.h.postDelayed(this, 2000); }
+    }
+    @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); }
+
+    void linkStatus() {
+        if (sLink == null) return;
+        boolean mic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean nt = Build.VERSION.SDK_INT < 33 || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        sLink.setText((LinkService.connected ? "✓ Linked to " + LinkService.liveHost + (LinkService.rtt >= 0 ? " · " + LinkService.rtt + " ms" : "") : "✗ Not linked yet")
+                + "\nBattery, vibration, clipboard, rotation and notifications follow this device. Turn each on or off in the VMDroid Hub app on the server."
+                + "\nMicrophone: " + (mic ? "allowed (only used while a server app records)" : "not allowed")
+                + " · Notifications: " + (nt ? "allowed" : "not allowed"));
+    }
+
+    void speedTest() {
+        save();
+        final String hst = Cfg.live(this);
+        say("Testing connection to " + hst + "…");
+        new Thread(() -> {
+            long best = Long.MAX_VALUE, sum = 0; int ok = 0;
+            for (int i = 0; i < 10; i++) {
+                long t0 = android.os.SystemClock.elapsedRealtimeNanos();
+                if (Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/ping", 2000) != null) {
+                    long d = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1000000; best = Math.min(best, d); sum += d; ok++;
+                }
+            }
+            if (ok == 0) { say("✗ Server not reachable at " + hst); return; }
+            long t0 = android.os.SystemClock.elapsedRealtimeNanos();
+            byte[] b = Cfg.get("http://" + hst + ":" + Cfg.HTTP_PORT + "/speed?mb=40", 3000);
+            double sec = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1e9;
+            String mbps = b == null ? "failed" : Math.round(b.length * 8 / sec / 1e6) + " Mbit/s";
+            String wifi = "";
+            try {
+                android.net.wifi.WifiInfo wi = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
+                if (wi != null && wi.getNetworkId() != -1) wifi = "\nWi-Fi: " + (wi.getFrequency() > 4900 ? "5 GHz" : "2.4 GHz") + ", signal " + wi.getRssi() + " dBm, link " + wi.getLinkSpeed() + " Mbit/s";
+            } catch (Exception ignored) {}
+            long avg = sum / ok;
+            say("Latency " + avg + " ms (best " + best + ") · Download " + mbps + wifi
+                    + "\n" + (avg > 25 ? "High latency: use 5 GHz Wi-Fi, closer to the router." : "Latency is good.")
+                    + (b != null && b.length * 8 / sec / 1e6 < 40 ? " Keep Artemis bitrate under " + Math.max(10, Math.round(b.length * 8 / sec / 1e6 * 0.7)) + " Mbit/s." : ""));
+        }).start();
+    }
+
     void refresh() {
+        linkStatus();
         String ml = Cfg.artemisPkg(this);
         sArtemis.setText(ml == null ? "✗ Not installed" : "✓ Installed (" + ml + ")");
         sAccess.setText(KeyService.instance != null ? "✓ Enabled — tap the accessibility button to leave a stream" : "✗ Not enabled");
         sPair.setText(KeyService.pairing ? KeyService.pairStatus : (KeyService.pairStatus.isEmpty() ? "Needs steps 1–4 first" : KeyService.pairStatus));
         int[] s = Cfg.screen(this);
         int w = Math.round(s[0] * 0.75f / 8) * 8, hh = Math.round(s[1] * 0.75f / 8) * 8;
+        boolean old = Build.VERSION.SDK_INT < 29 || Runtime.getRuntime().availableProcessors() <= 6 && s[0] * s[1] > 2_500_000;
         sDevice.setText("Screen " + s[0] + "×" + s[1] + " @ " + s[2] + " dpi · id " + Cfg.deviceId(this)
-                + "\n\nIn Artemis › Settings set:\n • Resolution: Custom " + s[0] + "x" + s[1] + " (or " + w + "x" + hh + " on older devices)"
+                + "\n\nIn Artemis › Settings set:"
+                + "\n • Resolution: " + (old ? "Custom " + w + "x" + hh + " (full " + s[0] + "x" + s[1] + " if your device keeps 60 fps)"
+                                             : "\"Native (Portrait)\" — a landscape resolution makes the server landscape")
                 + "\n • Frame pacing: Balanced · LFR: on · Codec: HEVC\n • Auto Invert Resolution: off"
-                + "\nThe server adapts its screen to whatever you pick.");
+                + "\nThe server adapts its screen and text size to whatever you pick.");
         if (KeyService.pairing) h.postDelayed(this::refresh, 1000);
     }
 
     void save() {
         Cfg.p(this).edit().putString("host", host.getText().toString().trim())
+                .putString("host_remote", remote == null ? Cfg.remoteHost(this) : remote.getText().toString().trim())
                 .putString("user", user.getText().toString()).putString("pass", pass.getText().toString()).apply();
     }
 
@@ -186,7 +260,7 @@ public class Main extends Activity {
     // -------------------------------------------------------------- app icons
     void chooseApps() {
         save();
-        final String hst = Cfg.host(this);
+        final String hst = Cfg.live(this);
         say("Loading app list…");
         new Thread(() -> {
             String js = Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/apps", 8000);
@@ -214,7 +288,7 @@ public class Main extends Activity {
     }
 
     void buildShortcuts(List<String> pkgs, List<String> labels) {
-        final String hst = Cfg.host(this);
+        final String hst = Cfg.live(this);
         new Thread(() -> {
             for (int i = 0; i < pkgs.size(); i++) {
                 String pkg = pkgs.get(i);

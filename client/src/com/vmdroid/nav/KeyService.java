@@ -57,6 +57,20 @@ public class KeyService extends AccessibilityService {
     static volatile String fgPkg = "", fgClass = "";
 
     /** True when a Moonlight/Artemis stream window is the focused app window (ignores overlays such as the a11y button). */
+    boolean isStreaming() { return streaming(); }
+    boolean wasStreaming = false;
+
+    /** A stream window just appeared (new launch or resume): tell the server which device is now in front. */
+    void onStreamFocus() {
+        Log.i(TAG, "stream focus");
+        final String id = Cfg.deviceId(this), host = Cfg.live(this);
+        new Thread(() -> {
+            boolean ok = false;
+            try { ok = LinkService.send(new org.json.JSONObject().put("t", "focus").put("on", true)); } catch (Exception ignored) {}
+            if (!ok) Cfg.udp(host, "FOCUS " + id);
+        }).start();
+    }
+
     boolean streaming() {
         try {
             for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) {
@@ -88,7 +102,7 @@ public class KeyService extends AccessibilityService {
                         : k == KeyEvent.KEYCODE_HOME ? GLOBAL_ACTION_HOME : GLOBAL_ACTION_RECENTS);
             } else {
                 final String cmd = k == KeyEvent.KEYCODE_BACK ? "BACK" : k == KeyEvent.KEYCODE_HOME ? "HOME" : "RECENTS";
-                final String host = Cfg.host(this);
+                final String host = Cfg.live(this);
                 new Thread(() -> Cfg.udp(host, cmd)).start();
             }
         }
@@ -103,6 +117,9 @@ public class KeyService extends AccessibilityService {
             String p = e.getPackageName().toString(), c = e.getClassName() == null ? "" : e.getClassName().toString();
             if (p.startsWith("com.limelight")) { if (c.startsWith("com.limelight")) { fgPkg = p; fgClass = c; } }
             else if (!p.equals("android") && !p.equals("com.android.systemui") && !p.equals(getPackageName())) { fgPkg = p; fgClass = c; }
+            boolean st = streaming();
+            if (st && !wasStreaming) onStreamFocus();
+            wasStreaming = st;
         }
         if (!pairing || e.getPackageName() == null || !e.getPackageName().toString().startsWith("com.limelight")) return;
         long now = System.currentTimeMillis();

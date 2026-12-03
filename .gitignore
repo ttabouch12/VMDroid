@@ -2,3 +2,4 @@ vmdroid.conf
 client/out/
 *.keystore
 *.apk
+__pycache__/

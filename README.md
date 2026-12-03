@@ -21,6 +21,10 @@ at its native resolution.
 - **Hardware all the way**: the server's Intel iGPU renders Android and encodes HEVC; the device decodes in hardware
 - **One-command server install** on Proxmox, plus a `vmdroid` command to manage it
 - **Aurora Store** preinstalled for installing apps without a Google account (Play Store also included)
+- **The device's hardware in the server's Android**: battery level, vibration, clipboard both ways, microphone
+  (only while an app records) and notifications mirrored to the device, even when the stream is closed
+- **VMDroid Hub** inside the server's Android: per-device feature switches and text size, live ping, Wi-Fi,
+  battery, and server CPU / RAM / temperature
 
 ## How it works
 
@@ -28,8 +32,11 @@ at its native resolution.
  old tablet / phone                         Proxmox host ── privileged LXC (Debian 13)
  ┌────────────────────────┐                ┌──────────────────────────────────────────────┐
  │ VMDroid (companion)    │──UDP / HTTP───▶│ navkeyd     keys, app launch, icons, hand-off │
- │  icons · keys · exit   │                │ Waydroid    Android 13 (LineageOS 20 + GApps) │
- │  pairing · hand-off    │                │ Sway        on a forced-on HDMI port (KMS)     │
+ │  icons · keys · exit   │◀═══TCP link═══▶│             battery, vibration, clipboard,     │
+ │  pairing · hand-off    │                │             notifications, mic, profiles       │
+ │  battery · vibration   │                │ Waydroid    Android 13 (LineageOS 20 + GApps) │
+ │  clipboard · mic       │                │   └ VMDroid Hub app (settings, stats)          │
+ │  notifications         │                │ Sway        on a forced-on HDMI port (KMS)     │
  │ Artemis (Moonlight)    │◀══HEVC 60 fps══│ Sunshine    KMS capture → VA-API HEVC          │
  │  hw decode · touch     │═══touch ══════▶│ touchproxy  clean multitouch → Sway → Android │
  └────────────────────────┘                └──────────────────────────────────────────────┘
@@ -44,6 +51,16 @@ at its native resolution.
    navigation keys, an exit button, automatic pairing and device hand-off. On the server, `navkeyd` launches apps
    inside Android, `touchproxy` cleans up the virtual touchscreen, and `vmdroid-setres` resizes Android for
    each device.
+6. **The device link** (TCP 47557) is a small always-on connection between the companion and `navkeyd`:
+   - **Battery**: the device's level and charging state are applied with `dumpsys battery set`.
+   - **Vibration**: Android gets a fake LED-class vibrator (inside its own namespace only). Its vibrator HAL writes
+     the duration there, and `navkeyd` forwards it to the device.
+   - **Clipboard**: Waydroid's clipboard bridge syncs Android with the Wayland clipboard; `navkeyd` relays that to the device.
+   - **Microphone**: a PipeWire pipe source is Android's default mic. The device only records while that source is in use.
+   - **Notifications**: the Hub app's notification listener posts them to `navkeyd`, which sends them to every linked device.
+   - **Per-device profiles**: each device's last stream size and text size are reapplied whenever its stream appears.
+
+   Ports 47555–47557 have no login. Keep them on your LAN or VPN and never forward them on your router.
 
 ## Tested setup and performance
 
@@ -140,6 +157,15 @@ On Android 8 or newer:
    - **Codec**: HEVC
    - **Auto Invert Resolution**: off
 7. Back in VMDroid, tap **Choose server apps to add…** and pick the apps you want on the home screen.
+   Add **VMDroid Hub** too: it is where you switch features on or off per device.
+8. Tap **Allow microphone + notifications** so the server's apps can use the mic and you get their notifications.
+
+On phones, set the Artemis resolution to **Native (Portrait)**. A landscape resolution (Artemis' 720p/1080p
+defaults) turns the server's Android landscape too.
+
+**Clipboard from the device to the server**: Android only lets the app in front read the clipboard, so text you
+copy on the device is sent when you tap a VMDroid icon (or open VMDroid). Copying inside the server goes to the
+device right away.
 
 ### Daily use
 
@@ -186,8 +212,9 @@ These are the problems we hit while tuning, in case you build something similar:
 
 ## Roadmap
 
-- Use it away from home (VPN or relay), not just on the LAN
-- Device camera, microphone, vibration and sensors in the server's Android
+- Use it away from home over Tailscale or WireGuard (the companion already accepts a second, remote address)
+- Device camera and other sensors in the server's Android
+- Rotation that follows the device (experimental switch in the Hub)
 - Interactive installer menus (like Pi-hole's) for Android version, disk, RAM and CPU
 - Applying the recommended Artemis settings automatically
 - Companion features (icons, keys) on Android 5–7
@@ -199,10 +226,11 @@ install.sh              host installer: container, kernel modules, virtual displ
 vmdroid                 host management command
 vmdroid.conf.example    settings for a hands-free install
 server/ct-setup.sh      container setup (safe to re-run)
-server/bin/             navkeyd, touchproxy, vmdroid-setres, gen-sunshine-apps
+server/bin/             navkeyd, touchproxy, vmdroid-setres, gen-sunshine-apps, vmdroid-lxc-extra
 server/systemd/         services
 server/config/          Sway / Sunshine templates, Waydroid properties, libinput quirk
 client/                 companion app source (built with the plain SDK tools, no Gradle)
+hub/                    VMDroid Hub, the control app inside the server's Android
 ```
 
 ## Credits

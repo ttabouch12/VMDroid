@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-# Tablet bridge.  UDP 47555: "BACK" / "HOME" / "RECENTS" (keys)  |  "LAUNCH <pkg>" (open app)
-#                 HTTP 47556: /apps (JSON list)  |  /icon/<pkg> (PNG)
-import socket, time, subprocess, threading, json, os, re
+# VMDroid server daemon.
+#   UDP  47555  keys and launches: "BACK" / "HOME" / "RECENTS" | "LAUNCH <pkg>" | "ACTIVE <id> <w> <h> <dpi>"
+#   HTTP 47556  /apps  /icon/<pkg>  /stream-info  /apk/<name>  /ping  /speed?mb=N        (devices)
+#               /state  POST /set  POST /notif  POST /notif_rm                           (VMDroid Hub app)
+#   TCP  47557  device link, one JSON object per line, both ways:
+#       device -> server  hello, batt, clip, focus, rot, ping, stats        server -> device  vib, clip, notif, notif_rm, mic, pong, cfg
+#               a second connection that starts with {"t":"mic"} carries raw s16le 48 kHz mono microphone audio
+import socket, time, subprocess, threading, json, os, re, shutil, ctypes, struct, base64, glob, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from evdev import UInput, ecodes as e
-ENV = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/0/bus", XDG_RUNTIME_DIR="/run/user/0", WAYLAND_DISPLAY="wayland-1")
+from urllib.parse import urlparse, parse_qs
+
+ENV = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/0/bus", XDG_RUNTIME_DIR="/run/user/0",
+           WAYLAND_DISPLAY="wayland-1", PULSE_SERVER="unix:/run/user/0/pulse/native")
 ICONS = "/root/.local/share/waydroid/data/icons"
-# VMDroid nav/launch bridge
-COMBOS = {"BACK": [e.KEY_ESC], "HOME": [e.KEY_HOMEPAGE], "RECENTS": [580]}
-ui = UInput({e.EV_KEY: [e.KEY_ESC, e.KEY_LEFTALT, e.KEY_TAB, e.KEY_HOMEPAGE, 580]}, name="navkey-bridge")
-def press(keys):
-    for k in keys: ui.write(e.EV_KEY, k, 1); ui.syn(); time.sleep(0.005)
-    time.sleep(0.02)
-    for k in reversed(keys): ui.write(e.EV_KEY, k, 0); ui.syn()
-def run(*cmd): subprocess.Popen(list(cmd), env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-import shutil
+STATE = "/var/lib/vmdroid"; DEVDIR = f"{STATE}/devices"; PROF = f"{STATE}/active.json"
+APKS = "/root/apks"; VIB = "/run/vmdroid/leds/vibrator"; MIC_FIFO = "/run/vmdroid/mic"
+FEATURES = {"battery": True, "vibration": True, "clipboard": True, "notifications": True, "mic": True, "rotation": True}
+os.makedirs(DEVDIR, exist_ok=True)
+
+def log(*a): print(*a, flush=True)
+
+# ---------------------------------------------------------------- adb into the server's Android
 ADB = "/opt/android-sdk/platform-tools/adb" if os.path.exists("/opt/android-sdk/platform-tools/adb") else (shutil.which("adb") or "adb")
 _target = [None]
 def target():
@@ -32,10 +38,261 @@ def adb(cmd):
         except Exception: pass
         _target[0] = None
     return ""
+def bg(fn, *a): threading.Thread(target=fn, args=a, daemon=True).start()
+
+# ---------------------------------------------------------------- device profiles
+_plock = threading.Lock()
+def safe_id(i): return re.sub(r"[^\w.-]", "", str(i))[:64]
+def profile(dev_id):
+    try: p = json.load(open(f"{DEVDIR}/{safe_id(dev_id)}.json"))
+    except Exception: p = {"id": safe_id(dev_id)}
+    p.setdefault("features", {});
+    for k, v in FEATURES.items(): p["features"].setdefault(k, v)
+    return p
+def save_profile(p):
+    with _plock:
+        tmp = f"{DEVDIR}/.{p['id']}.tmp"; json.dump(p, open(tmp, "w"), indent=1); os.replace(tmp, f"{DEVDIR}/{p['id']}.json")
+def feat(dev_id, name): return bool(profile(dev_id)["features"].get(name, True))
+def active_id():
+    try: return json.load(open(PROF)).get("id")
+    except Exception: return None
+def jload(path, default=None):
+    try: return json.load(open(path))
+    except Exception: return default
+
+# ---------------------------------------------------------------- display / density per device
+def apply_profile(dev_id, force=False):
+    """Make the server display match this device's last stream resolution and its density."""
+    p = profile(dev_id)
+    if not p.get("w"): return
+    json.dump({"id": p["id"], "w": p["w"], "h": p["h"], "dpi": p["dpi"]}, open(PROF, "w"))
+    W, H = p.get("last_w"), p.get("last_h")
+    applied = jload(f"{STATE}/applied.json", {})
+    if not W or (not force and applied.get("id") == p["id"] and applied.get("w") == W and applied.get("h") == H
+                 and applied.get("density_override") == p.get("density")):
+        return
+    args = ["/usr/local/bin/vmdroid-setres", str(W), str(H)] + ([str(p["density"])] if p.get("density") else [])
+    subprocess.run(args, env=ENV, timeout=30)
+    log("profile applied", p["id"], W, H)
+
+def on_focus(dev_id):
+    """A device's stream window became visible (fresh launch or resume)."""
+    p = profile(dev_id)
+    lr = jload(f"{STATE}/last_req.json", {})
+    if lr and time.time() - lr.get("ts", 0) < 90 and active_id() != dev_id:
+        p["last_w"], p["last_h"] = lr["w"], lr["h"]; save_profile(p)    # that launch was really this device's
+    apply_profile(dev_id)
+    push_battery(dev_id)
+
+# ---------------------------------------------------------------- device links
+links = {}                      # id -> Link
+class Link:
+    def __init__(self, sock): self.sock, self.lock, self.id, self.info = sock, threading.Lock(), None, {}
+    def send(self, obj):
+        try:
+            with self.lock: self.sock.sendall((json.dumps(obj) + "\n").encode())
+            return True
+        except Exception: return False
+def send_to(dev_id, obj):
+    l = links.get(dev_id); return l.send(obj) if l else False
+def send_active(obj, feature):
+    a = active_id()
+    if a and feat(a, feature): send_to(a, obj)
+
+batt = {}                       # id -> last battery report
+def push_battery(dev_id):
+    b = batt.get(dev_id)
+    if not b or dev_id != active_id() or not feat(dev_id, "battery"): return
+    status = 5 if b.get("level", 0) >= 100 and b.get("plugged") else (2 if b.get("plugged") else 3)
+    adb(f"dumpsys battery set level {int(b.get('level', 50))}; dumpsys battery set ac {1 if b.get('plugged') else 0};"
+        f" dumpsys battery set status {status}" + (f"; dumpsys battery set temp {int(b['temp'])}" if b.get("temp") else ""))
+
+clip_last = [None]
+def set_server_clip(text):
+    clip_last[0] = text
+    subprocess.run(["wl-copy", "--", text], env=ENV, timeout=5)
+
+def rotate(dev_id, r):
+    if dev_id != active_id() or not feat(dev_id, "rotation"): return
+    adb(f"settings put system accelerometer_rotation 0; settings put system user_rotation {int(r) % 4}")
+
+def handle(link, m):
+    t = m.get("t")
+    if t == "hello":
+        link.id = safe_id(m.get("id", "")); link.info = m; links[link.id] = link
+        p = profile(link.id)
+        for k in ("model", "w", "h", "dpi", "ver"):
+            if k in m: p[k] = m[k]
+        p.setdefault("name", m.get("model", link.id)); p["last_seen"] = int(time.time()); save_profile(p)
+        link.send({"t": "cfg", "features": p["features"], "active": active_id() == link.id})
+        log("link up", link.id)
+    elif not link.id: return
+    elif t == "ping": link.send({"t": "pong", "ts": m.get("ts")})
+    elif t == "stats": link.info["stats"] = m
+    elif t == "batt": batt[link.id] = m; bg(push_battery, link.id)
+    elif t == "focus" and m.get("on"): bg(on_focus, link.id)
+    elif t == "rot": bg(rotate, link.id, m.get("r", 0))
+    elif t == "clip" and feat(link.id, "clipboard") and isinstance(m.get("text"), str): bg(set_server_clip, m["text"][:100000])
+
+def mic_stream(sock, dev_id):
+    if dev_id != active_id() or not feat(dev_id, "mic"): sock.close(); return
+    try:
+        fd = os.open(MIC_FIFO, os.O_WRONLY | os.O_NONBLOCK)
+        os.set_blocking(fd, True)
+    except OSError: sock.close(); return
+    log("mic stream from", dev_id)
+    try:
+        while True:
+            b = sock.recv(8192)
+            if not b: break
+            os.write(fd, b)
+    except Exception: pass
+    finally: os.close(fd); sock.close()
+
+def serve_link(sock):
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    link, buf = Link(sock), b""
+    try:
+        while True:
+            d = sock.recv(65536)
+            if not d: break
+            buf += d
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                try: m = json.loads(line)
+                except Exception: continue
+                if m.get("t") == "mic": return mic_stream(sock, safe_id(m.get("id", "")))
+                handle(link, m)
+            if len(buf) > 1 << 20: break
+    except Exception: pass
+    finally:
+        if link.id and links.get(link.id) is link: del links[link.id]; log("link down", link.id)
+        if link.id: p = profile(link.id); p["last_seen"] = int(time.time()); save_profile(p)
+        try: sock.close()
+        except Exception: pass
+
+def link_server():
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", 47557)); srv.listen(16)
+    while True:
+        c, a = srv.accept(); c.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1); bg(serve_link, c)
+
+# ---------------------------------------------------------------- watchers: vibration, clipboard, microphone use
+def vib_watch():
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    while not os.path.isdir(VIB): time.sleep(5)
+    fd = libc.inotify_init()
+    libc.inotify_add_watch(fd, VIB.encode(), 0x00000008 | 0x00000002)     # IN_CLOSE_WRITE | IN_MODIFY
+    last = 0.0
+    while True:
+        os.read(fd, 4096)
+        try:
+            on = open(f"{VIB}/activate").read().strip() == "1" or open(f"{VIB}/state").read().strip() == "1"
+            ms = int(open(f"{VIB}/duration").read().strip() or 0)
+        except Exception: continue
+        if on and ms > 0 and time.time() - last > 0.02:
+            last = time.time(); send_active({"t": "vib", "ms": min(ms, 5000)}, "vibration")
+            try: open(f"{VIB}/state", "w").write("0"); open(f"{VIB}/activate", "w").write("0")
+            except Exception: pass
+
+def clip_watch():
+    while True:
+        try:
+            p = subprocess.Popen(["wl-paste", "--no-newline", "--type", "text", "--watch", "sh", "-c", "base64 -w0; echo"],
+                                 env=ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            for line in p.stdout:
+                try: text = base64.b64decode(line.strip()).decode("utf-8", "replace")
+                except Exception: continue
+                if text and text != clip_last[0]:
+                    clip_last[0] = text; send_active({"t": "clip", "text": text[:100000]}, "clipboard")
+        except Exception: pass
+        time.sleep(3)
+
+mic_on = [False]
+def ensure_mic_source():
+    """A PipeWire source fed from a FIFO; it is Android's default (and only real) microphone."""
+    os.makedirs(os.path.dirname(MIC_FIFO), exist_ok=True)
+    if not os.path.exists(MIC_FIFO): os.mkfifo(MIC_FIFO)
+    subprocess.run(["pactl", "load-module", "module-pipe-source", "source_name=vmdroid_mic", f"file={MIC_FIFO}",
+                    "format=s16le", "rate=48000", "channels=1", "source_properties=device.description=VMDroid-Mic"],
+                   env=ENV, capture_output=True, timeout=5)
+    subprocess.run(["pactl", "set-default-source", "vmdroid_mic"], env=ENV, capture_output=True, timeout=5)
+def mic_watch():
+    while True:
+        time.sleep(1)
+        try:
+            src = subprocess.run(["pactl", "list", "short", "sources"], env=ENV, capture_output=True, text=True, timeout=3).stdout
+            idx = next((l.split()[0] for l in src.splitlines() if "vmdroid_mic" in l), None)
+            if idx is None and src: ensure_mic_source(); continue
+            outs = subprocess.run(["pactl", "list", "short", "source-outputs"], env=ENV, capture_output=True, text=True, timeout=3).stdout
+            on = bool(idx) and any(l.split()[1] == idx for l in outs.splitlines() if len(l.split()) > 1)
+        except Exception: continue
+        if on != mic_on[0]:
+            mic_on[0] = on; send_active({"t": "mic", "on": on}, "mic"); log("mic in use:", on)
+
+# ---------------------------------------------------------------- server stats for the Hub app
+_cpu = [None]
+def server_stats():
+    s = {}
+    try:
+        v = list(map(int, open("/proc/stat").readline().split()[1:]))
+        idle, tot = v[3] + v[4], sum(v)
+        if _cpu[0]: di, dt = idle - _cpu[0][0], tot - _cpu[0][1]; s["cpu"] = round(100 * (1 - di / dt)) if dt else 0
+        _cpu[0] = (idle, tot)
+    except Exception: pass
+    try:
+        mi = dict((l.split(":")[0], int(l.split()[1])) for l in open("/proc/meminfo"))
+        s["ram_used_mb"] = (mi["MemTotal"] - mi["MemAvailable"]) // 1024; s["ram_total_mb"] = mi["MemTotal"] // 1024
+    except Exception: pass
+    temps = []
+    for z in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+        try: temps.append(int(open(z).read()) / 1000)
+        except Exception: pass
+    if temps: s["temp_c"] = round(max(temps))
+    s["applied"] = jload(f"{STATE}/applied.json", {})
+    try: s["sunshine"] = subprocess.run(["systemctl", "is-active", "sunshine-android"], capture_output=True, text=True).stdout.strip()
+    except Exception: pass
+    return s
+
+def state():
+    devs = []
+    for f in sorted(glob.glob(f"{DEVDIR}/*.json")):
+        p = jload(f)
+        if not p: continue
+        p = profile(p["id"]); l = links.get(p["id"])
+        p["online"] = l is not None; p["stats"] = l.info.get("stats") if l else None; p["battery"] = batt.get(p["id"])
+        devs.append(p)
+    return {"active": active_id(), "devices": devs, "server": server_stats(), "mic_in_use": mic_on[0]}
+
+def set_value(m):
+    p = profile(m.get("id", "")); k, v = m.get("key", ""), m.get("value")
+    if k.startswith("features.") and k[9:] in FEATURES: p["features"][k[9:]] = bool(v)
+    elif k == "density": p["density"] = int(v) if v else None
+    elif k == "name": p["name"] = str(v)[:40]
+    elif k == "forget":
+        try: os.remove(f"{DEVDIR}/{p['id']}.json")
+        except Exception: pass
+        return
+    else: return
+    save_profile(p)
+    send_to(p["id"], {"t": "cfg", "features": p["features"], "active": active_id() == p["id"]})
+    if k == "density" and p["id"] == active_id(): bg(apply_profile, p["id"], True)
+
+notifs = {}                     # key -> notification, so devices that connect later can catch up
+def on_notif(m, removed=False):
+    key = str(m.get("key", ""))[:200]
+    if removed: notifs.pop(key, None); obj = {"t": "notif_rm", "key": key}
+    else:
+        obj = {"t": "notif", "key": key, "pkg": str(m.get("pkg", ""))[:100], "app": str(m.get("app", ""))[:60],
+               "title": str(m.get("title", ""))[:200], "text": str(m.get("text", ""))[:1000], "when": m.get("when", 0)}
+        notifs[key] = obj
+    for i, l in list(links.items()):
+        if feat(i, "notifications"): l.send(obj)
+
+# ---------------------------------------------------------------- keys / apps (unchanged behaviour)
 KEYS = {"BACK": "4", "HOME": "3", "RECENTS": "187"}
 def full_ui():
-    sock = [f for f in os.listdir("/run/user/0") if f.startswith("sway-ipc")]
-    for f in sock:
+    for f in [f for f in os.listdir("/run/user/0") if f.startswith("sway-ipc")]:
         try:
             tree = subprocess.run(["swaymsg", "-s", "/run/user/0/" + f, "-t", "get_tree"], capture_output=True, text=True, env=ENV).stdout
             if tree: return '"app_id": "Waydroid"' in tree
@@ -54,8 +311,7 @@ def apps():
         m = re.match(r"\s*packageName:\s*(\S+)", line)
         if m and name: res.append({"name": name, "pkg": m.group(1)}); name = None
     return sorted(res, key=lambda a: a["name"].lower())
-import urllib.request
-APPID_FILE = "/var/lib/vmdroid/appid"
+APPID_FILE = f"{STATE}/appid"
 def stream_info():
     info = {"appname": "Android", "appid": "1560383409"}
     try: info["appid"] = open(APPID_FILE).read().strip() or info["appid"]
@@ -65,56 +321,75 @@ def stream_info():
         info["uuid"] = re.search(r"<uniqueid>([^<]+)", x).group(1)
         info["hostname"] = re.search(r"<hostname>([^<]+)", x).group(1)
         cg = re.search(r"<currentgame>(\d+)", x)
-        if cg and cg.group(1) != "0":
-            info["appid"] = cg.group(1); os.makedirs("/var/lib/vmdroid", exist_ok=True); open(APPID_FILE, "w").write(cg.group(1))
+        if cg and cg.group(1) != "0": info["appid"] = cg.group(1); open(APPID_FILE, "w").write(cg.group(1))
     except Exception: pass
     return info
-APKS = "/root/apks"
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def reply(self, body, ctype="application/json", code=200):
+        if isinstance(body, (dict, list)): body = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
+        self.end_headers(); self.wfile.write(body)
     def do_GET(self):
-        if self.path == "/stream-info":
-            body, ctype = json.dumps(stream_info()).encode(), "application/json"
-        elif self.path.startswith("/apk/") and re.fullmatch(r"[\w.-]+\.apk", self.path[5:]) and os.path.exists(f"{APKS}/{self.path[5:]}"):
-            body, ctype = open(f"{APKS}/{self.path[5:]}", "rb").read(), "application/vnd.android.package-archive"
-        elif self.path == "/apps":
-            body, ctype = json.dumps(apps()).encode(), "application/json"
-        elif self.path.startswith("/icon/") and re.fullmatch(r"[\w.]+", self.path[6:]) and os.path.exists(f"{ICONS}/{self.path[6:]}.png"):
-            body, ctype = open(f"{ICONS}/{self.path[6:]}.png", "rb").read(), "image/png"
-        else:
-            self.send_response(404); self.end_headers(); return
-        self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-threading.Thread(target=lambda: ThreadingHTTPServer(("0.0.0.0", 47556), H).serve_forever(), daemon=True).start()
+        u = urlparse(self.path); path = u.path
+        if path == "/stream-info": return self.reply(stream_info())
+        if path == "/apps": return self.reply(apps())
+        if path == "/state": return self.reply(state())
+        if path == "/ping": return self.reply(b"pong", "text/plain")
+        if path == "/speed":                                   # throughput test: N MB of zeros
+            n = max(1, min(200, int(parse_qs(u.query).get("mb", ["20"])[0]))) << 20
+            self.send_response(200); self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(n)); self.end_headers()
+            chunk = bytes(1 << 16)
+            try:
+                for _ in range(n >> 16): self.wfile.write(chunk)
+            except Exception: pass
+            return
+        if path.startswith("/apk/") and re.fullmatch(r"[\w.-]+\.apk", path[5:]) and os.path.exists(f"{APKS}/{path[5:]}"):
+            return self.reply(open(f"{APKS}/{path[5:]}", "rb").read(), "application/vnd.android.package-archive")
+        if path.startswith("/icon/") and re.fullmatch(r"[\w.]+", path[6:]) and os.path.exists(f"{ICONS}/{path[6:]}.png"):
+            return self.reply(open(f"{ICONS}/{path[6:]}.png", "rb").read(), "image/png")
+        self.reply(b"", "text/plain", 404)
+    def do_POST(self):
+        try: m = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20)) or b"{}")
+        except Exception: return self.reply({"ok": False}, code=400)
+        if self.path == "/set": set_value(m)
+        elif self.path == "/notif": on_notif(m)
+        elif self.path == "/notif_rm": on_notif(m, removed=True)
+        else: return self.reply({"ok": False}, code=404)
+        self.reply({"ok": True})
+
+# ---------------------------------------------------------------- UDP keys / launch / hand-off
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", 47555))
-PROF = "/var/lib/vmdroid/active.json"
 def sunshine_up():
     for i in range(40):
-        try:
-            c = socket.create_connection(("127.0.0.1", 47989), timeout=0.5); c.close(); return True
+        try: c = socket.create_connection(("127.0.0.1", 47989), timeout=0.5); c.close(); return True
         except Exception: time.sleep(0.25)
     return False
 def activate(parts, addr):
     # ACTIVE <device-id> <width> <height> <dpi>
-    try:
-        dev = {"id": parts[1], "w": int(parts[2]), "h": int(parts[3]), "dpi": int(parts[4])}
-    except Exception:
-        return
-    try: old = json.load(open(PROF)).get("id")
-    except Exception: old = None
-    os.makedirs(os.path.dirname(PROF), exist_ok=True); json.dump(dev, open(PROF, "w"))
+    try: dev = {"id": safe_id(parts[1]), "w": int(parts[2]), "h": int(parts[3]), "dpi": int(parts[4])}
+    except Exception: return
+    old = active_id()
+    json.dump(dev, open(PROF, "w"))
+    p = profile(dev["id"]); p.update({k: dev[k] for k in ("w", "h", "dpi")}); save_profile(p)
     if old and old != dev["id"]:
         subprocess.run(["systemctl", "restart", "sunshine-android"])   # hand-off: end the other device's stream
         time.sleep(1.5); sunshine_up()
     s.sendto(b"READY " + (b"handoff" if old and old != dev["id"] else b"same"), addr)
+    push_battery(dev["id"])
+
+for fn in (link_server, vib_watch, clip_watch, mic_watch): bg(fn)
+bg(lambda: ThreadingHTTPServer(("0.0.0.0", 47556), H).serve_forever())
 while True:
     data, addr = s.recvfrom(256)
     t = data.decode(errors="ignore").strip()
-    print(t, flush=True)
-    if t.upper().startswith("ACTIVE "):
-        threading.Thread(target=activate, args=(t.split(), addr), daemon=True).start(); continue
-    if t.upper().startswith("LAUNCH ") and re.fullmatch(r"[\w.]+", t[7:].strip()):
-        launch(t[7:].strip())
+    log(t)
+    if t.upper().startswith("ACTIVE "): bg(activate, t.split(), addr); continue
+    if t.upper().startswith("FOCUS "): bg(on_focus, safe_id(t[6:].strip())); continue
+    if t.upper().startswith("LAUNCH ") and re.fullmatch(r"[\w.]+", t[7:].strip()): bg(launch, t[7:].strip())
     elif t.upper() in KEYS:
         if t.upper() == "HOME" and not full_ui():
             subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        threading.Thread(target=adb, args=("input keyevent " + KEYS[t.upper()],), daemon=True).start()
+        bg(adb, "input keyevent " + KEYS[t.upper()])

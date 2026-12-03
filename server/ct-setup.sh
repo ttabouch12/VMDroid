@@ -17,7 +17,9 @@ done
 apt-get update -qq
 apt-get install -y -qq locales curl ca-certificates gpg jq python3 python3-evdev python3-venv git lzip zip unzip \
   sway grim wayland-utils xwayland udev dbus-user-session dbus-x11 pipewire pipewire-pulse wireplumber pulseaudio-utils \
-  intel-media-va-driver-non-free vainfo mesa-utils mesa-vulkan-drivers adb >/dev/null
+  intel-media-va-driver-non-free vainfo mesa-utils mesa-vulkan-drivers adb wl-clipboard python3-pip >/dev/null
+# Waydroid's clipboard bridge needs pyclip (not packaged in Debian)
+python3 -c "import pyclip" 2>/dev/null || pip3 install -q --break-system-packages pyclip >/dev/null 2>&1 || true
 sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen; locale-gen >/dev/null 2>&1 || true
 systemctl enable --now systemd-udevd >/dev/null 2>&1 || true
 
@@ -36,7 +38,10 @@ fi
 sunshine --version 2>&1 | head -1 || true
 
 step "4/10 VMDroid files"
-install -m 755 "$SRC"/bin/navkeyd "$SRC"/bin/touchproxy "$SRC"/bin/vmdroid-setres "$SRC"/bin/gen-sunshine-apps /usr/local/bin/
+install -m 755 "$SRC"/bin/navkeyd "$SRC"/bin/touchproxy "$SRC"/bin/vmdroid-setres "$SRC"/bin/gen-sunshine-apps "$SRC"/bin/vmdroid-lxc-extra /usr/local/bin/
+# fake LED vibrator inside Android only, so vibrations can be forwarded to the streaming device
+mkdir -p /etc/systemd/system/waydroid-container.service.d
+printf '[Service]\nExecStartPre=/usr/local/bin/vmdroid-lxc-extra\n' > /etc/systemd/system/waydroid-container.service.d/vmdroid.conf
 install -m 644 "$SRC"/systemd/*.service /etc/systemd/system/
 mkdir -p /etc/libinput /root/.config/sway /root/.config/sunshine /var/lib/vmdroid /root/apks
 install -m 644 "$SRC"/config/local-overrides.quirks /etc/libinput/local-overrides.quirks
@@ -118,9 +123,12 @@ if [ ! -s aurora.apk ]; then
   curl -fsSL -o aurora.apk "https://f-droid.org/repo/com.aurora.store_${V}.apk" || rm -f aurora.apk
 fi
 [ -s aurora.apk ] && adb -s "$IP:5555" install -r aurora.apk 2>&1 | tail -1 || true
-if [ ! -s vmdroid.apk ]; then
-  if [ "${VD_BUILD_CLIENT:-1}" = 1 ]; then bash "$SRC"/../client/build-in-ct.sh && cp /root/vmdroid.apk /root/apks/vmdroid.apk
-  elif [ -n "${VD_CLIENT_URL:-}" ]; then curl -fsSL -o vmdroid.apk "$VD_CLIENT_URL"; fi
-fi
+if [ "${VD_BUILD_CLIENT:-1}" = 1 ]; then
+  bash "$SRC"/../client/build-in-ct.sh && cp /root/vmdroid.apk /root/apks/vmdroid.apk
+  # VMDroid Hub: control panel inside the server's Android (same signing key as the companion)
+  KS=/root/vmdroid.keystore; KP=${VD_KEYSTORE_PASS:-vmdroid}; [ -f "$KS" ] || { KS=/root/nav.keystore; KP=navkeys; }
+  KS=$KS KSPASS=$KP bash "$SRC"/../hub/build.sh >/dev/null && adb -s "$IP:5555" install -r /root/apks/hub.apk 2>&1 | tail -1 \
+    && adb -s "$IP:5555" shell cmd notification allow_listener com.vmdroid.hub/com.vmdroid.hub.NotifListener || true
+elif [ ! -s vmdroid.apk ] && [ -n "${VD_CLIENT_URL:-}" ]; then curl -fsSL -o vmdroid.apk "$VD_CLIENT_URL"; fi
 ls -la /root/apks
 echo; echo "VMDroid server ready on $(hostname -I | awk '{print $1}')"

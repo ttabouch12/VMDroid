@@ -48,9 +48,9 @@ public class KeyService extends AccessibilityService {
 
     @Override public boolean onUnbind(Intent i) { instance = null; return super.onUnbind(i); }
 
-    /** Leave the stream: go to this device's home screen (Artemis keeps the session for instant resume). */
+    /** Accessibility button: while streaming, open Artemis' own menu (disconnect, keyboard, stats…); otherwise go home. */
     void exitStream() {
-        performGlobalAction(GLOBAL_ACTION_HOME);
+        performGlobalAction(streaming() ? GLOBAL_ACTION_BACK : GLOBAL_ACTION_HOME);
     }
 
     // ---------------------------------------------------------------- streaming detection + keys
@@ -135,17 +135,13 @@ public class KeyService extends AccessibilityService {
         if (m.find() && !pinSent) {
             final String pin = m.group(1);
             pinSent = true; lastAction = now; pairStatus = "Sending PIN " + pin + " to the server…";
-            new Thread(() -> {
-                int code = Cfg.sendPin(this, pin, android.os.Build.MODEL);
-                pairStatus = code == 200 ? "PIN accepted. Finishing pairing…" : ("Server refused the PIN (HTTP " + code + "). Check the Sunshine login.");
-                Log.i(TAG, "pin " + pin + " -> " + code);
-                if (code != 200) { pairing = false; toast(pairStatus); }
-            }).start();
+            new Thread(() -> serverPair(pin)).start();
             return;
         }
         // b) app list shown -> paired, done
         if (!root.findAccessibilityNodeInfosByViewId(pkg + ":id/appListText").isEmpty()) {
             pairing = false; pairStatus = "Paired ✓"; toast("VMDroid: paired with your server");
+            Cfg.p(this).edit().putBoolean("paired", true).apply();
             performGlobalAction(GLOBAL_ACTION_BACK);
             h.postDelayed(() -> startActivity(new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)), 600);
             return;
@@ -175,6 +171,215 @@ public class KeyService extends AccessibilityService {
         // e) server not listed yet -> open "add PC manually"
         List<AccessibilityNodeInfo> add = root.findAccessibilityNodeInfosByViewId(pkg + ":id/manuallyAddPc");
         if (!add.isEmpty() && add.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) { lastAction = now; pairStatus = "Opening 'add computer'…"; }
+    }
+
+    /** Ask the server to confirm the PIN. The first device is approved at once; later ones need a tap on a set-up device or in the Hub. */
+    void serverPair(String pin) {
+        String r = Cfg.requestPair(this, pin);
+        String state = Cfg.jsonStr(r, "state"), rid = Cfg.jsonStr(r, "rid");
+        if ("no_login".equals(state) || r == null) {
+            if (Cfg.p(this).getString("user", "").isEmpty()) {
+                pairing = false; pairStatus = "The server doesn't know its Sunshine login yet. Enter it under 'Advanced' once."; toast(pairStatus); return;
+            }
+            int code = Cfg.sendPin(this, pin, Cfg.deviceName());
+            pairStatus = code == 200 ? "PIN accepted. Finishing pairing…" : ("Server refused the PIN (HTTP " + code + ")");
+            if (code != 200) { pairing = false; toast(pairStatus); }
+            return;
+        }
+        pairStatus = "Waiting for approval… Tap 'Allow' on a device that is already set up, or in VMDroid Hub.";
+        long end = System.currentTimeMillis() + 300_000;
+        while (System.currentTimeMillis() < end && pairing) {
+            android.os.SystemClock.sleep(1500);
+            String st = Cfg.getStr("http://" + Cfg.live(this) + ":" + Cfg.HTTP_PORT + "/pair/status?rid=" + rid, 3000);
+            String s2 = Cfg.jsonStr(st, "state");
+            if ("approved".equals(s2)) {
+                String tok = Cfg.jsonStr(st, "token");
+                if (tok != null) Cfg.p(this).edit().putString("token", tok).apply();
+                pairStatus = "Approved. Finishing pairing…"; return;
+            }
+            if ("denied".equals(s2) || "expired".equals(s2) || "error".equals(s2) || "unknown".equals(s2)) {
+                pairing = false; pairStatus = "Pairing " + s2 + (Cfg.jsonStr(st, "error") != null ? ": " + Cfg.jsonStr(st, "error") : "");
+                toast(pairStatus); return;
+            }
+        }
+        pairing = false; pairStatus = "No answer. Try again."; toast(pairStatus);
+    }
+
+    // ---------------------------------------------------------------- apply a quality preset by driving Artemis' settings
+    static volatile Preset applying = null;
+    static volatile String applyStatus = "";
+    int aStep, aPhase, aScrollDir = 1, aScrolls; long aStepAt; String aRes;
+    final Runnable applyTick = new ApplyTick(this);
+    static final class ApplyTick implements Runnable {
+        final KeyService s; ApplyTick(KeyService s) { this.s = s; }
+        public void run() { s.tickApply(); }
+    }
+
+    static boolean startApply(Preset p) {
+        KeyService k = instance;
+        String ml = k == null ? null : Cfg.artemisPkg(k);
+        if (k == null || ml == null) return false;
+        applying = p; applyStatus = "Opening Artemis settings…";
+        k.aStep = 0; k.aPhase = 0; k.aScrolls = 0; k.aScrollDir = 1; k.aStepAt = System.currentTimeMillis(); k.aRes = p.resolution(k);
+        Intent i = new Intent(); i.setComponent(new android.content.ComponentName(ml, "com.limelight.PcView"));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        k.startActivity(i);
+        k.h.postDelayed(k.applyTick, 1200);
+        return true;
+    }
+
+    void applyNext(String status) { aStep++; aPhase = 0; aScrolls = 0; aScrollDir = 1; aStepAt = System.currentTimeMillis(); if (status != null) applyStatus = status; }
+
+    void tickApply() {
+        Preset p = applying;
+        if (p == null) return;
+        if (System.currentTimeMillis() - aStepAt > 15000) { applyFail("Stuck at step " + (aStep + 1)); return; }
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || root.getPackageName() == null || !root.getPackageName().toString().startsWith("com.limelight")) {
+            h.postDelayed(applyTick, 400); return;
+        }
+        String pkg = root.getPackageName().toString();
+        boolean done = false;
+        AccessibilityNodeInfo dlg = dialogTitle(root);
+        Log.i(TAG, "apply step=" + aStep + " phase=" + aPhase + " scrolls=" + aScrolls + " dialog=" + (dlg == null ? "-" : dlg.getText()));
+        try {
+            switch (aStep) {
+                case 0: // open settings
+                    if (!root.findAccessibilityNodeInfosByText("Video Settings").isEmpty()) { applyNext("Video settings…"); break; }
+                    List<AccessibilityNodeInfo> b = root.findAccessibilityNodeInfosByViewId(pkg + ":id/settingsButton");
+                    if (!b.isEmpty()) b.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    break;
+                case 1: // expand "Advanced" under Video Settings
+                    if (findTitle(root, "Custom Resolution") != null || findTitle(root, "Video frame pacing") != null) { applyNext(null); break; }
+                    boolean clicked = false;
+                    for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText("Video bitrate on metered networks")) {
+                        Log.i(TAG, "adv candidate id=" + n.getViewIdResourceName() + " text=" + n.getText());
+                        if (n.getViewIdResourceName() != null && n.getViewIdResourceName().endsWith("summary")) { clicked = clickUp(n); break; }
+                    }
+                    if (!clicked) scrollFor(root);
+                    break;
+                case 2: if (setEdit(root, "Custom Resolution", aRes)) applyNext("Resolution " + aRes + "…"); break;
+                case 3: if (pickList(root, "Video resolution", "Custom (")) applyNext("Frame rate…"); break;
+                case 4:
+                    if (p.fps == 60) { if (pickList(root, "Video frame rate", "60 FPS")) applyNext(null); }
+                    else if (aPhase < 10) { if (setEdit(root, "Custom refresh rate", String.valueOf(p.fps))) { aPhase = 10; } }
+                    else if (pickList(root, "Video frame rate", "Custom (")) applyNext(null);
+                    break;
+                case 5: if (setEdit(root, "Custom bitrate", String.valueOf(p.mbps))) applyNext("Bitrate " + p.mbps + " Mbit/s…"); break;
+                case 6: if (pickList(root, "Video frame pacing", "Balanced")) applyNext("Frame pacing…"); break;
+                case 7: if (setCheck(root, "LFR (Experimental)", true)) applyNext(null); break;
+                case 8: if (setCheck(root, "Auto Invert Resolution", false)) applyNext(null); break;
+                case 9: if (setCheck(root, "Back Menu", true)) applyNext("Saving…"); break;
+                case 10: // leave settings so Artemis saves them
+                    performGlobalAction(GLOBAL_ACTION_BACK); done = true; break;
+            }
+        } catch (Exception e) { Log.w(TAG, "apply: " + e); }
+        if (done) {
+            Cfg.p(this).edit().putString("preset", p.key).apply();
+            applyStatus = "✓ " + p.name + " applied (" + aRes + ", " + p.fps + " fps, " + p.mbps + " Mbit/s)";
+            applying = null; toast("VMDroid: " + applyStatus);
+            h.postDelayed(() -> startActivity(new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)), 700);
+            return;
+        }
+        h.postDelayed(applyTick, 450);
+    }
+
+    void applyFail(String why) {
+        applyStatus = "✗ Could not apply automatically (" + why + "). Set it by hand in Artemis › Settings.";
+        applying = null; toast(applyStatus);
+    }
+
+    /** A preference title on screen; scrolls the list to find it. */
+    AccessibilityNodeInfo findTitle(AccessibilityNodeInfo root, String title) {
+        for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(title)) {
+            CharSequence t = n.getText();
+            if (t != null && t.toString().equals(title) && n.getViewIdResourceName() != null && n.getViewIdResourceName().endsWith(":id/title")) return n;
+        }
+        return null;
+    }
+    /** Artemis collapses "Advanced" under Video Settings whenever it redraws; expand it again if visible. */
+    boolean expandVideoAdvanced(AccessibilityNodeInfo root) {
+        for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText("Video bitrate on metered networks,")) {
+            if (n.getViewIdResourceName() != null && n.getViewIdResourceName().endsWith("summary")) return clickUp(n);
+        }
+        return false;
+    }
+    boolean scrollFor(AccessibilityNodeInfo root) {
+        if (expandVideoAdvanced(root)) return true;
+        AccessibilityNodeInfo sc = findScrollable(root);
+        if (sc == null || aScrolls > 30) return false;
+        aScrolls++;
+        boolean ok = sc.performAction(aScrollDir > 0 ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+        if (!ok) aScrollDir = -aScrollDir;
+        return true;
+    }
+    static AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo n) {
+        if (n == null) return null;
+        if (n.isScrollable()) return n;
+        for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo r = findScrollable(n.getChild(i)); if (r != null) return r; }
+        return null;
+    }
+    static AccessibilityNodeInfo dialogTitle(AccessibilityNodeInfo root) {
+        for (String id : new String[]{":id/alertTitle"}) {
+            List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId(root.getPackageName() + id);
+            if (l.isEmpty()) l = root.findAccessibilityNodeInfosByViewId("android" + id);
+            if (!l.isEmpty()) return l.get(0);
+        }
+        return null;
+    }
+    static boolean clickButton(AccessibilityNodeInfo root, String id) {
+        List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId("android:id/" + id);
+        return !l.isEmpty() && l.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK);
+    }
+    /** Open a preference by title (phase 0), then act on its dialog (phase 1). Returns true when the dialog is closed again. */
+    boolean openPref(AccessibilityNodeInfo root, String title) {
+        if (aPhase % 10 != 0) return true;
+        if (dialogTitle(root) != null) return false;
+        AccessibilityNodeInfo t = findTitle(root, title);
+        if (t == null) { scrollFor(root); return false; }
+        clickUp(t); aPhase++; return false;
+    }
+    boolean setEdit(AccessibilityNodeInfo root, String title, String value) {
+        if (aPhase % 10 == 0) { openPref(root, title); return false; }
+        AccessibilityNodeInfo dt = dialogTitle(root);
+        if (dt == null) { return aPhase % 10 == 2; }
+        List<AccessibilityNodeInfo> ed = root.findAccessibilityNodeInfosByViewId("android:id/edit");
+        if (ed.isEmpty()) ed = findByClass(root, "android.widget.EditText");
+        if (ed.isEmpty()) return false;
+        Bundle a = new Bundle(); a.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+        ed.get(0).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, a);
+        if (clickButton(root, "button1")) aPhase = (aPhase / 10) * 10 + 2;
+        return false;
+    }
+    boolean pickList(AccessibilityNodeInfo root, String title, String itemPrefix) {
+        if (aPhase % 10 == 0) { openPref(root, title); return false; }
+        AccessibilityNodeInfo dt = dialogTitle(root);
+        if (dt == null) return aPhase % 10 == 2;
+        if (dt.getText() != null && dt.getText().toString().toLowerCase().contains("warning")) { clickButton(root, "button1"); aPhase = (aPhase / 10) * 10 + 2; return false; }
+        for (AccessibilityNodeInfo n : findByClass(root, "android.widget.CheckedTextView")) {
+            CharSequence t = n.getText();
+            if (t != null && (t.toString().startsWith(itemPrefix) || t.toString().contains(itemPrefix))) {
+                clickUp(n); aPhase = (aPhase / 10) * 10 + 2; return false;
+            }
+        }
+        clickButton(root, "button2"); return false;      // option not offered: close and move on
+    }
+    boolean setCheck(AccessibilityNodeInfo root, String title, boolean want) {
+        AccessibilityNodeInfo t = findTitle(root, title);
+        if (t == null) { if (!scrollFor(root)) return true; return false; }
+        AccessibilityNodeInfo row = t;
+        for (int i = 0; i < 4 && row != null && !row.isClickable(); i++) row = row.getParent();
+        if (row == null) return true;
+        AccessibilityNodeInfo box = findCheckable(row);
+        if (box == null || box.isChecked() == want) return true;
+        if (aPhase == 0) { row.performAction(AccessibilityNodeInfo.ACTION_CLICK); aPhase = 1; return false; }
+        return true;
+    }
+    static AccessibilityNodeInfo findCheckable(AccessibilityNodeInfo n) {
+        if (n == null) return null;
+        if (n.isCheckable()) return n;
+        for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo r = findCheckable(n.getChild(i)); if (r != null) return r; }
+        return null;
     }
 
     void toast(String s) { h.post(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show()); }

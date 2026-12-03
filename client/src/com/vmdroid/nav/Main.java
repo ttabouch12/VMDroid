@@ -6,12 +6,18 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +25,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import org.json.JSONArray;
@@ -33,152 +40,236 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Setup wizard + control panel. */
+/** Guided setup (one "Continue" button), stream quality presets, per-device features, advanced settings. */
 public class Main extends Activity {
     EditText host, user, pass, remote;
-    TextView sLink;
-    TextView status, sArtemis, sAccess, sPair, sDevice;
+    TextView status, sLink, sQuality, stepsView, nextTitle, nextDesc;
+    Button cont;
+    LinearLayout advanced, featureBox;
     final Handler h = new Handler(Looper.getMainLooper());
     final List<ShortcutInfo> pinQueue = new ArrayList<>();
+    int bg, card, fg, dim, accent;
 
+    static final String[][] FEATURES = {
+            {"notifications", "Notifications", "Server app notifications pop up here, even when the stream is closed"},
+            {"clipboard", "Clipboard", "Copy and paste between this device and server apps"},
+            {"battery", "Battery", "Server apps see this device's battery"},
+            {"vibration", "Vibration", "Server app vibrations buzz this device"},
+            {"mic", "Microphone", "Server apps can use this mic, only while they record"},
+            {"rotation", "Rotation", "Turning this device rotates the server's Android"}};
+
+    // ------------------------------------------------------------------ layout
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        ScrollView sv = new ScrollView(this);
-        LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(48, 48, 48, 96);
-        sv.addView(l);
+        if (getActionBar() != null) getActionBar().hide();
+        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        bg = dark ? Color.BLACK : Color.rgb(246, 247, 251); card = dark ? Color.rgb(24, 25, 30) : Color.WHITE;
+        fg = dark ? Color.rgb(236, 237, 242) : Color.rgb(20, 22, 28); dim = dark ? Color.rgb(150, 152, 165) : Color.rgb(100, 104, 118);
+        accent = Color.rgb(92, 140, 255);
+        getWindow().setStatusBarColor(bg); getWindow().setNavigationBarColor(bg);
+        if (!dark) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
 
-        title(l, "VMDroid");
-        text(l, "Run Android apps on your server, use them here as if they were installed.");
+        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(bg); sv.setFillViewport(true);
+        LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(dp(20), dp(28), dp(20), dp(48));
+        int max = dp(720); LinearLayout wrap = new LinearLayout(this); wrap.setGravity(Gravity.CENTER_HORIZONTAL); wrap.addView(l, new LinearLayout.LayoutParams(-1, -2));
+        l.setLayoutParams(new LinearLayout.LayoutParams(Math.min(max, getResources().getDisplayMetrics().widthPixels), -2));
+        sv.addView(wrap);
 
-        title(l, "1 · Server");
-        host = edit(l, "Server address (e.g. 192.168.1.173)", Cfg.host(this), InputType.TYPE_CLASS_TEXT);
-        row(l, button("Find automatically", v -> discover()), button("Test", v -> test()));
+        TextView t = label("VMDroid", 30, fg); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); l.addView(t);
+        l.addView(label("Your server's Android apps, on this device.", 15, dim));
 
-        title(l, "2 · Sunshine login (used once to pair)");
-        user = edit(l, "Sunshine username", Cfg.p(this).getString("user", ""), InputType.TYPE_CLASS_TEXT);
-        pass = edit(l, "Sunshine password", Cfg.p(this).getString("pass", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        l.addView(button("Save", v -> { save(); toast("Saved"); }));
+        // --- setup card
+        LinearLayout c1 = cardBox(l, "Set up this device");
+        stepsView = label("", 15, fg); stepsView.setLineSpacing(dp(4), 1f); c1.addView(stepsView);
+        nextTitle = label("", 17, fg); nextTitle.setTypeface(Typeface.DEFAULT_BOLD); nextTitle.setPadding(0, dp(14), 0, dp(2)); c1.addView(nextTitle);
+        nextDesc = label("", 14, dim); c1.addView(nextDesc);
+        cont = primary("Continue"); cont.setOnClickListener(v -> next()); c1.addView(cont, lp(-1, dp(52), 0, dp(14), 0, 0));
+        status = label("", 14, accent); status.setPadding(0, dp(8), 0, 0); c1.addView(status);
 
-        title(l, "3 · Streaming app (Artemis)");
-        sArtemis = text(l, "");
-        l.addView(button("Install / update Artemis from the server", v -> installArtemis()));
+        // --- quality
+        LinearLayout c2 = cardBox(l, "Stream quality");
+        sQuality = label("", 14, dim); c2.addView(sQuality);
+        Button q = secondary("Choose a preset…"); q.setOnClickListener(v -> choosePreset()); c2.addView(q, lp(-1, -2, 0, dp(10), 0, 0));
 
-        title(l, "4 · Keys & exit button");
-        sAccess = text(l, "");
-        l.addView(button("Open Accessibility settings → enable 'VMDroid'", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        // --- features
+        LinearLayout c3 = cardBox(l, "On this device");
+        sLink = label("", 14, dim); c3.addView(sLink);
+        featureBox = new LinearLayout(this); featureBox.setOrientation(LinearLayout.VERTICAL); c3.addView(featureBox);
+        for (String[] f : FEATURES) {
+            Switch sw = new Switch(this); sw.setText(f[1]); sw.setTextColor(fg); sw.setTextSize(16); sw.setTag(f[0]);
+            sw.setPadding(0, dp(12), 0, 0);
+            sw.setOnCheckedChangeListener((x, on) -> { if (x.isPressed()) { LinkService.setFeature(f[0], on); if (on && f[0].equals("notifications")) askPerms(); if (on && f[0].equals("mic")) askPerms(); } });
+            featureBox.addView(sw); featureBox.addView(label(f[2], 13, dim));
+        }
+        Button ap = secondary("Add more server apps to the home screen"); ap.setOnClickListener(v -> chooseApps()); c3.addView(ap, lp(-1, -2, 0, dp(14), 0, 0));
+        Button sp = secondary("Check connection speed"); sp.setOnClickListener(v -> speedTest()); c3.addView(sp, lp(-1, -2, 0, dp(6), 0, 0));
 
-        title(l, "5 · Pair this device");
-        sPair = text(l, "");
-        l.addView(button("Pair automatically", v -> pair()));
-
-        title(l, "6 · Apps on your home screen");
-        l.addView(button("Choose server apps to add…", v -> chooseApps()));
-        l.addView(button("Open the full Android desktop", v -> startActivity(new Intent(this, Launch.class).putExtra("pkg", ""))));
-
-        title(l, "7 · Phone features");
-        sLink = text(l, "");
-        l.addView(button("Allow microphone + notifications", v -> askPerms()));
-        remote = edit(l, "Away-from-home address (Tailscale IP, optional)", Cfg.remoteHost(this), InputType.TYPE_CLASS_TEXT);
-        l.addView(button("Check connection speed", v -> speedTest()));
-
-        title(l, "This device");
-        sDevice = text(l, "");
-        status = text(l, "");
+        // --- advanced (collapsed)
+        TextView adv = label("Advanced ▾", 15, accent); adv.setPadding(dp(4), dp(22), 0, dp(8)); l.addView(adv);
+        advanced = new LinearLayout(this); advanced.setOrientation(LinearLayout.VERTICAL); advanced.setVisibility(View.GONE); l.addView(advanced);
+        adv.setOnClickListener(v -> { boolean open = advanced.getVisibility() != View.VISIBLE; advanced.setVisibility(open ? View.VISIBLE : View.GONE); adv.setText(open ? "Advanced ▴" : "Advanced ▾"); });
+        LinearLayout c4 = cardBox(advanced, "Server");
+        host = edit(c4, "Server address (e.g. 192.168.1.173)", Cfg.host(this), InputType.TYPE_CLASS_TEXT);
+        remote = edit(c4, "Away-from-home address (Tailscale IP, optional)", Cfg.remoteHost(this), InputType.TYPE_CLASS_TEXT);
+        row(c4, secondary("Find automatically", v -> discover()), secondary("Save & test", v -> test()));
+        LinearLayout c5 = cardBox(advanced, "Sunshine login (only if pairing asks for it)");
+        user = edit(c5, "Sunshine username", Cfg.p(this).getString("user", ""), InputType.TYPE_CLASS_TEXT);
+        pass = edit(c5, "Sunshine password", Cfg.p(this).getString("pass", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        c5.addView(secondary("Save", v -> { save(); toast("Saved"); }));
+        LinearLayout c6 = cardBox(advanced, "Manual steps");
+        c6.addView(secondary("Install / update Artemis", v -> installArtemis()));
+        c6.addView(secondary("Accessibility settings", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        c6.addView(secondary("Pair again", v -> pair()));
+        c6.addView(secondary("Open the full Android desktop", v -> startActivity(new Intent(this, Launch.class).putExtra("pkg", ""))));
+        int[] s = Cfg.screen(this);
+        c6.addView(label("Screen " + s[0] + "×" + s[1] + " @ " + s[2] + " dpi · " + Cfg.deviceName() + " · id " + Cfg.deviceId(this) + " · VMDroid " + BuildConfigVer.NAME, 12, dim));
         setContentView(sv);
     }
 
     @Override protected void onResume() {
         super.onResume(); refresh();
         if (!Cfg.host(this).isEmpty()) LinkService.start(this, true);
-        h.removeCallbacks(tick); h.postDelayed(tick, 2000);
+        h.removeCallbacks(tick); h.postDelayed(tick, 1500);
         if (!pinQueue.isEmpty()) h.postDelayed(this::pinNext, 400);
     }
-
-    @Override public void onWindowFocusChanged(boolean f) {
-        super.onWindowFocusChanged(f);
-        if (f) LinkService.pushClipboard(this);
-    }
-
-    void askPerms() {
-        java.util.List<String> want = new java.util.ArrayList<>();
-        want.add(android.Manifest.permission.RECORD_AUDIO);
-        if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
-        requestPermissions(want.toArray(new String[0]), 3);
-    }
+    @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); }
+    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (f) LinkService.pushClipboard(this); }
     @Override public void onRequestPermissionsResult(int c, String[] p, int[] r) { LinkService.start(this, true); refresh(); }
 
     final Runnable tick = new Tick(this);
     static final class Tick implements Runnable {
-        final Main m;
-        Tick(Main m) { this.m = m; }
-        public void run() { m.linkStatus(); m.h.postDelayed(this, 2000); }
+        final Main m; Tick(Main m) { this.m = m; }
+        public void run() { m.refresh(); m.h.postDelayed(this, 1500); }
     }
-    @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); }
+
+    // ------------------------------------------------------------------ guided setup
+    static final int S_SERVER = 0, S_ARTEMIS = 1, S_ACCESS = 2, S_PAIR = 3, S_QUALITY = 4, S_APPS = 5, S_DONE = 6;
+    static final String[] STEP_NAMES = {"Find your server", "Install Artemis (the streaming app)", "Turn on VMDroid in Accessibility",
+            "Pair with the server", "Pick stream quality", "Put server apps on this home screen"};
+
+    boolean done(int st) {
+        switch (st) {
+            case S_SERVER: return !Cfg.host(this).isEmpty() && !Cfg.p(this).getString("uuid", "").isEmpty();
+            case S_ARTEMIS: return Cfg.artemisPkg(this) != null;
+            case S_ACCESS: return KeyService.instance != null;
+            case S_PAIR: return Cfg.p(this).getBoolean("paired", false);
+            case S_QUALITY: return !Cfg.p(this).getString("preset", "").isEmpty();
+            case S_APPS: return Cfg.p(this).getBoolean("apps_done", false);
+        }
+        return true;
+    }
+    int current() { for (int i = 0; i < S_DONE; i++) if (!done(i)) return i; return S_DONE; }
+
+    void refresh() {
+        int cur = current();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < S_DONE; i++) sb.append(done(i) ? "✓  " : i == cur ? "➜  " : "○  ").append(STEP_NAMES[i]).append(i < S_DONE - 1 ? "\n" : "");
+        stepsView.setText(sb);
+        String[] d = describe(cur);
+        nextTitle.setText(d[0]); nextDesc.setText(d[1]); cont.setText(d[2]);
+        if (KeyService.pairing) status.setText(KeyService.pairStatus);
+        else if (KeyService.applying != null || !KeyService.applyStatus.isEmpty()) status.setText(KeyService.applyStatus);
+        Preset p = Cfg.p(this).getString("preset", "").isEmpty() ? null : Preset.get(Cfg.p(this).getString("preset", ""));
+        sQuality.setText(p == null ? "Not set yet. Suggested for this device: " + Preset.get(Preset.suggested(this)).name
+                : "Current: " + p.name + " · " + p.resolution(this) + ", " + p.fps + " fps, " + p.mbps + " Mbit/s");
+        linkStatus();
+    }
+
+    String[] describe(int st) {
+        switch (st) {
+            case S_SERVER: return new String[]{"Find your server", "VMDroid looks for the server on this Wi-Fi.", "Find server"};
+            case S_ARTEMIS: return new String[]{"Install Artemis", "Artemis shows the server's screen. VMDroid downloads the right build from your server; confirm the install.", "Install Artemis"};
+            case S_ACCESS: return new String[]{"Turn on VMDroid in Accessibility",
+                    "Needed for Back / Home / Recents, the menu button, and to set up Artemis for you. Find 'VMDroid' in the list and turn it on."
+                            + (Build.VERSION.SDK_INT >= 33 ? "\nIf the switch is greyed out: App info › ⋮ › 'Allow restricted settings', then try again." : ""), "Open Accessibility"};
+            case S_PAIR: return new String[]{"Pair with the server", "VMDroid confirms the pairing code for you. If another device is already set up, tap 'Allow' on it (or in VMDroid Hub).", "Pair now"};
+            case S_QUALITY: return new String[]{"Pick stream quality", "VMDroid sets Artemis up for you. You can change this any time.", "Choose quality"};
+            case S_APPS: return new String[]{"Add server apps", "Pick which server apps get an icon here.", "Choose apps"};
+        }
+        return new String[]{"All set", "Tap any server app icon on your home screen. The accessibility button opens Artemis' menu while streaming.", "Open the server's Android"};
+    }
+
+    void next() {
+        save();
+        switch (current()) {
+            case S_SERVER: if (Cfg.host(this).isEmpty()) discover(); else test(); break;
+            case S_ARTEMIS: installArtemis(); break;
+            case S_ACCESS:
+                if (Build.VERSION.SDK_INT >= 33) new AlertDialog.Builder(this).setTitle("Turn on VMDroid")
+                        .setMessage("In the next screen open 'VMDroid' (sometimes under 'Downloaded apps') and switch it on.\n\nIf it is greyed out, Android is blocking settings for apps installed outside the Play Store: tap 'App info' below, then ⋮ (top right) › 'Allow restricted settings', and come back.")
+                        .setPositiveButton("Open Accessibility", (x, y) -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                        .setNeutralButton("App info", (x, y) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
+                        .show();
+                else startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                break;
+            case S_PAIR:
+                new AlertDialog.Builder(this).setTitle("Server notifications")
+                        .setMessage("Show the server's app notifications on this device too? You can change this later.")
+                        .setPositiveButton("Yes", (x, y) -> { Cfg.p(this).edit().putBoolean("want_notif", true).apply(); askPerms(); pair(); })
+                        .setNegativeButton("No", (x, y) -> { Cfg.p(this).edit().putBoolean("want_notif", false).apply(); askMic(); pair(); }).show();
+                break;
+            case S_QUALITY: choosePreset(); break;
+            case S_APPS: Cfg.p(this).edit().putBoolean("apps_done", true).apply(); chooseApps(); break;
+            default: startActivity(new Intent(this, Launch.class).putExtra("pkg", ""));
+        }
+    }
+
+    void askMic() { if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 4); }
+
+    void pair() {
+        save();
+        String ml = Cfg.artemisPkg(this);
+        if (ml == null) { toast("Install Artemis first"); return; }
+        if (KeyService.instance == null) { toast("Turn on VMDroid in Accessibility first"); return; }
+        KeyService.startPairing();
+        Intent i = new Intent(); i.setComponent(new ComponentName(ml, "com.limelight.PcView")); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
+        // apply the notification choice once the link is trusted
+        h.postDelayed(() -> LinkService.setFeature("notifications", Cfg.p(this).getBoolean("want_notif", false)), 20000);
+    }
+
+    void choosePreset() {
+        if (KeyService.instance == null) { toast("Turn on VMDroid in Accessibility first"); return; }
+        String cur = Cfg.p(this).getString("preset", Preset.suggested(this)), sug = Preset.suggested(this);
+        String[] names = new String[Preset.ALL.length]; int sel = 0;
+        for (int i = 0; i < names.length; i++) {
+            Preset p = Preset.ALL[i];
+            names[i] = p.name + (p.key.equals(sug) ? "  (suggested)" : "") + "\n" + p.resolution(this) + " · " + p.desc;
+            if (p.key.equals(cur)) sel = i;
+        }
+        final int[] pick = {sel};
+        new AlertDialog.Builder(this).setTitle("Stream quality")
+                .setSingleChoiceItems(names, sel, (d, w) -> pick[0] = w)
+                .setPositiveButton("Apply", (d, w) -> {
+                    if (KeyService.startApply(Preset.ALL[pick[0]])) say("Setting up Artemis… don't touch the screen for ~20 seconds.");
+                    else toast("Install Artemis and turn on Accessibility first");
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
 
     void linkStatus() {
         if (sLink == null) return;
-        boolean mic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        boolean nt = Build.VERSION.SDK_INT < 33 || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        sLink.setText((LinkService.connected ? "✓ Linked to " + LinkService.liveHost + (LinkService.rtt >= 0 ? " · " + LinkService.rtt + " ms" : "") : "✗ Not linked yet")
-                + "\nBattery, vibration, clipboard, rotation and notifications follow this device. Turn each on or off in the VMDroid Hub app on the server."
-                + "\nMicrophone: " + (mic ? "allowed (only used while a server app records)" : "not allowed")
-                + " · Notifications: " + (nt ? "allowed" : "not allowed"));
-    }
-
-    void speedTest() {
-        save();
-        final String hst = Cfg.live(this);
-        say("Testing connection to " + hst + "…");
-        new Thread(() -> {
-            long best = Long.MAX_VALUE, sum = 0; int ok = 0;
-            for (int i = 0; i < 10; i++) {
-                long t0 = android.os.SystemClock.elapsedRealtimeNanos();
-                if (Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/ping", 2000) != null) {
-                    long d = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1000000; best = Math.min(best, d); sum += d; ok++;
-                }
+        sLink.setText(LinkService.connected ? "Connected to " + LinkService.liveHost + (LinkService.rtt >= 0 ? " · " + LinkService.rtt + " ms" : "")
+                : Cfg.host(this).isEmpty() ? "Not set up yet" : "Connecting to the server…");
+        LinkService ls = LinkService.inst;
+        for (int i = 0; i < featureBox.getChildCount(); i++) {
+            View v = featureBox.getChildAt(i);
+            if (v instanceof Switch && ls != null) {
+                Switch sw = (Switch) v; String k = (String) sw.getTag();
+                boolean on = ls.features.optBoolean(k, !k.equals("notifications"));
+                if (sw.isChecked() != on && !sw.isPressed()) sw.setChecked(on);
+                sw.setEnabled(LinkService.connected && LinkService.trusted);
             }
-            if (ok == 0) { say("✗ Server not reachable at " + hst); return; }
-            long t0 = android.os.SystemClock.elapsedRealtimeNanos();
-            byte[] b = Cfg.get("http://" + hst + ":" + Cfg.HTTP_PORT + "/speed?mb=40", 3000);
-            double sec = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1e9;
-            String mbps = b == null ? "failed" : Math.round(b.length * 8 / sec / 1e6) + " Mbit/s";
-            String wifi = "";
-            try {
-                android.net.wifi.WifiInfo wi = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
-                if (wi != null && wi.getNetworkId() != -1) wifi = "\nWi-Fi: " + (wi.getFrequency() > 4900 ? "5 GHz" : "2.4 GHz") + ", signal " + wi.getRssi() + " dBm, link " + wi.getLinkSpeed() + " Mbit/s";
-            } catch (Exception ignored) {}
-            long avg = sum / ok;
-            say("Latency " + avg + " ms (best " + best + ") · Download " + mbps + wifi
-                    + "\n" + (avg > 25 ? "High latency: use 5 GHz Wi-Fi, closer to the router." : "Latency is good.")
-                    + (b != null && b.length * 8 / sec / 1e6 < 40 ? " Keep Artemis bitrate under " + Math.max(10, Math.round(b.length * 8 / sec / 1e6 * 0.7)) + " Mbit/s." : ""));
-        }).start();
-    }
-
-    void refresh() {
-        linkStatus();
-        String ml = Cfg.artemisPkg(this);
-        sArtemis.setText(ml == null ? "✗ Not installed" : "✓ Installed (" + ml + ")");
-        sAccess.setText(KeyService.instance != null ? "✓ Enabled — tap the accessibility button to leave a stream" : "✗ Not enabled");
-        sPair.setText(KeyService.pairing ? KeyService.pairStatus : (KeyService.pairStatus.isEmpty() ? "Needs steps 1–4 first" : KeyService.pairStatus));
-        int[] s = Cfg.screen(this);
-        int w = Math.round(s[0] * 0.75f / 8) * 8, hh = Math.round(s[1] * 0.75f / 8) * 8;
-        boolean old = Build.VERSION.SDK_INT < 29 || Runtime.getRuntime().availableProcessors() <= 6 && s[0] * s[1] > 2_500_000;
-        sDevice.setText("Screen " + s[0] + "×" + s[1] + " @ " + s[2] + " dpi · id " + Cfg.deviceId(this)
-                + "\n\nIn Artemis › Settings set:"
-                + "\n • Resolution: " + (old ? "Custom " + w + "x" + hh + " (full " + s[0] + "x" + s[1] + " if your device keeps 60 fps)"
-                                             : "\"Native (Portrait)\" — a landscape resolution makes the server landscape")
-                + "\n • Frame pacing: Balanced · LFR: on · Codec: HEVC\n • Auto Invert Resolution: off"
-                + "\nThe server adapts its screen and text size to whatever you pick.");
-        if (KeyService.pairing) h.postDelayed(this::refresh, 1000);
+        }
     }
 
     void save() {
+        if (host == null) return;
         Cfg.p(this).edit().putString("host", host.getText().toString().trim())
-                .putString("host_remote", remote == null ? Cfg.remoteHost(this) : remote.getText().toString().trim())
+                .putString("host_remote", remote.getText().toString().trim())
                 .putString("user", user.getText().toString()).putString("pass", pass.getText().toString()).apply();
     }
 
-    // -------------------------------------------------------------- server
     void test() {
         save();
         final String hst = Cfg.host(this);
@@ -215,7 +306,6 @@ public class Main extends Activity {
         }).start();
     }
 
-    // -------------------------------------------------------------- Artemis install
     void installArtemis() {
         save();
         final String hst = Cfg.host(this);
@@ -242,22 +332,6 @@ public class Main extends Activity {
         }).start();
     }
 
-    // -------------------------------------------------------------- pairing
-    void pair() {
-        save();
-        if (Cfg.host(this).isEmpty() || Cfg.p(this).getString("user", "").isEmpty()) { toast("Fill in steps 1 and 2 first"); return; }
-        String ml = Cfg.artemisPkg(this);
-        if (ml == null) { toast("Install Artemis first (step 3)"); return; }
-        if (KeyService.instance == null) { toast("Enable VMDroid in Accessibility first (step 4)"); return; }
-        test();
-        KeyService.startPairing();
-        Intent i = new Intent(); i.setComponent(new ComponentName(ml, "com.limelight.PcView"));
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(i);
-        h.postDelayed(this::refresh, 1000);
-    }
-
-    // -------------------------------------------------------------- app icons
     void chooseApps() {
         save();
         final String hst = Cfg.live(this);
@@ -317,12 +391,69 @@ public class Main extends Activity {
         return b;
     }
 
-    // -------------------------------------------------------------- ui helpers
+    void speedTest() {
+        save();
+        final String hst = Cfg.live(this);
+        say("Testing connection to " + hst + "…");
+        new Thread(() -> {
+            long best = Long.MAX_VALUE, sum = 0; int ok = 0;
+            for (int i = 0; i < 10; i++) {
+                long t0 = android.os.SystemClock.elapsedRealtimeNanos();
+                if (Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/ping", 2000) != null) {
+                    long d = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1000000; best = Math.min(best, d); sum += d; ok++;
+                }
+            }
+            if (ok == 0) { say("✗ Server not reachable at " + hst); return; }
+            long t0 = android.os.SystemClock.elapsedRealtimeNanos();
+            byte[] b = Cfg.get("http://" + hst + ":" + Cfg.HTTP_PORT + "/speed?mb=40", 3000);
+            double sec = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1e9;
+            String mbps = b == null ? "failed" : Math.round(b.length * 8 / sec / 1e6) + " Mbit/s";
+            String wifi = "";
+            try {
+                android.net.wifi.WifiInfo wi = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
+                if (wi != null && wi.getNetworkId() != -1) wifi = "\nWi-Fi: " + (wi.getFrequency() > 4900 ? "5 GHz" : "2.4 GHz") + ", signal " + wi.getRssi() + " dBm, link " + wi.getLinkSpeed() + " Mbit/s";
+            } catch (Exception ignored) {}
+            long avg = sum / ok;
+            say("Latency " + avg + " ms (best " + best + ") · Download " + mbps + wifi
+                    + "\n" + (avg > 25 ? "High latency: use 5 GHz Wi-Fi, closer to the router." : "Latency is good.")
+                    + (b != null && b.length * 8 / sec / 1e6 < 40 ? " Keep Artemis bitrate under " + Math.max(10, Math.round(b.length * 8 / sec / 1e6 * 0.7)) + " Mbit/s." : ""));
+        }).start();
+    }
+
+    void askPerms() {
+        java.util.List<String> want = new java.util.ArrayList<>();
+        want.add(android.Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
+        requestPermissions(want.toArray(new String[0]), 3);
+    }
+    // ------------------------------------------------------------------ ui helpers
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     void say(String s) { h.post(() -> status.setText(s)); }
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
-    TextView title(LinearLayout l, String t) { TextView v = new TextView(this); v.setText(t); v.setTextSize(20); v.setPadding(0, 36, 0, 8); l.addView(v); return v; }
-    TextView text(LinearLayout l, String t) { TextView v = new TextView(this); v.setText(t); v.setTextSize(15); l.addView(v); return v; }
-    EditText edit(LinearLayout l, String hint, String val, int type) { EditText e = new EditText(this); e.setHint(hint); e.setText(val); e.setInputType(type); e.setSingleLine(); l.addView(e); return e; }
-    Button button(String t, View.OnClickListener c) { Button b = new Button(this); b.setText(t); b.setAllCaps(false); b.setOnClickListener(c); return b; }
-    void row(LinearLayout l, View... vs) { LinearLayout r = new LinearLayout(this); for (View v : vs) r.addView(v, new LinearLayout.LayoutParams(0, -2, 1)); l.addView(r); }
+    TextView label(String s, int sp, int color) { TextView v = new TextView(this); v.setText(s); v.setTextSize(sp); v.setTextColor(color); return v; }
+    LinearLayout.LayoutParams lp(int w, int hh, int l, int t, int r, int b) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, hh); p.setMargins(l, t, r, b); return p; }
+    LinearLayout cardBox(LinearLayout parent, String title) {
+        TextView t = label(title.toUpperCase(), 12, accent); t.setLetterSpacing(0.08f); t.setPadding(dp(4), dp(22), 0, dp(8)); parent.addView(t);
+        LinearLayout c = new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL); c.setPadding(dp(18), dp(16), dp(18), dp(18));
+        GradientDrawable g = new GradientDrawable(); g.setColor(card); g.setCornerRadius(dp(20)); c.setBackground(g);
+        parent.addView(c, new LinearLayout.LayoutParams(-1, -2)); return c;
+    }
+    Button primary(String s) {
+        Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextColor(Color.WHITE); b.setTextSize(16);
+        GradientDrawable g = new GradientDrawable(); g.setColor(accent); g.setCornerRadius(dp(26)); b.setBackground(g); b.setStateListAnimator(null); return b;
+    }
+    Button secondary(String s) {
+        Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextColor(accent); b.setTextSize(15);
+        GradientDrawable g = new GradientDrawable(); g.setColor(Color.TRANSPARENT); g.setStroke(dp(1), Color.argb(90, 92, 140, 255)); g.setCornerRadius(dp(22));
+        b.setBackground(g); b.setStateListAnimator(null); return b;
+    }
+    Button secondary(String s, View.OnClickListener c) { Button b = secondary(s); b.setOnClickListener(c); return b; }
+    EditText edit(LinearLayout l, String hint, String val, int type) {
+        EditText e = new EditText(this); e.setHint(hint); e.setText(val); e.setInputType(type); e.setSingleLine(); e.setTextColor(fg); e.setHintTextColor(dim); l.addView(e); return e;
+    }
+    void row(LinearLayout l, View... vs) {
+        LinearLayout r = new LinearLayout(this);
+        for (View v : vs) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1); p.setMargins(dp(3), dp(6), dp(3), 0); r.addView(v, p); }
+        l.addView(r);
+    }
 }

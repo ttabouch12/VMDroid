@@ -115,6 +115,27 @@ final class Cfg {
         } catch (Exception e) { return -1; }
     }
 
+    static String deviceName() {
+        String m = android.os.Build.MODEL, b = android.os.Build.MANUFACTURER;
+        return (m.toLowerCase().startsWith(b.toLowerCase()) ? m : b.substring(0, 1).toUpperCase() + b.substring(1) + " " + m);
+    }
+
+    static String jsonStr(String json, String key) {
+        try { JSONObject o = new JSONObject(json); return o.has(key) ? o.getString(key) : null; } catch (Exception e) { return null; }
+    }
+
+    /** Ask the VMDroid server to confirm this Artemis pairing PIN (no Sunshine login needed on the device). */
+    static String requestPair(Context c, String pin) {
+        try {
+            HttpURLConnection h = (HttpURLConnection) new URL("http://" + live(c) + ":" + HTTP_PORT + "/pair").openConnection();
+            h.setConnectTimeout(3000); h.setReadTimeout(8000); h.setDoOutput(true);
+            h.setRequestProperty("Content-Type", "application/json");
+            JSONObject o = new JSONObject().put("pin", pin).put("id", deviceId(c)).put("name", deviceName());
+            try (OutputStream os = h.getOutputStream()) { os.write(o.toString().getBytes()); }
+            return h.getResponseCode() == 200 ? new String(readAll(h.getInputStream())) : null;
+        } catch (Exception e) { return null; }
+    }
+
     static String artemisPkg(Context c) {
         for (String pk : new String[]{"com.limelight.noir", "com.limelight"}) {
             try { c.getPackageManager().getPackageInfo(pk, 0); return pk; } catch (Exception ignored) {}

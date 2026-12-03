@@ -24,7 +24,8 @@ at its native resolution.
 - **The device's hardware in the server's Android**: battery level, vibration, clipboard both ways, microphone
   (only while an app records) and notifications mirrored to the device, even when the stream is closed
 - **VMDroid Hub** inside the server's Android: per-device feature switches and text size, live ping, Wi-Fi,
-  battery, and server CPU / RAM / temperature
+  battery, server CPU / RAM / temperature, approving new devices, and Light / Dark / AMOLED themes
+- **Guided setup**: one Continue button, quality presets applied to Artemis automatically, pairing without passwords
 
 ## How it works
 
@@ -143,7 +144,28 @@ the companion app. Running `install.sh` again updates or repairs an existing ins
 | **Android 5.0 to 7.1** | Streaming with Artemis or [Moonlight](https://github.com/moonlight-stream/moonlight-android) 12.x. Pair from the app and open the "Android" entry. No per-app icons or key forwarding. |
 | **Android 4.1 to 4.4** | Older Moonlight releases (12.0.x) can still stream the "Android" entry |
 
-On Android 8 or newer:
+On Android 8 or newer, install VMDroid (step 1 below), open it and keep tapping **Continue**. It finds the
+server, installs Artemis, asks you to turn on its accessibility service, pairs, sets Artemis up with a quality
+preset and adds app icons. The steps below are the same thing done by hand.
+
+**Pairing without passwords**: the first device pairs on its own. Every later device asks for approval, and you
+tap **Allow** on a device that is already set up or in **VMDroid Hub**. The server keeps the Sunshine login itself
+(enter it once in the Hub, or it is stored by the installer).
+
+**Quality presets** (VMDroid › Stream quality, applied to Artemis for you):
+
+| Preset | Resolution | FPS | Bitrate |
+|---|---|---|---|
+| Smooth | ¾ of the screen | 60 | 30 Mbit/s |
+| Sharp | full | 50 | 40 Mbit/s |
+| Native 60 | full | 60 | 40 Mbit/s |
+| Maximum | full | 60 | 80 Mbit/s |
+| Data saver | ¾ of the screen | 60 | 15 Mbit/s |
+
+Artemis' default bitrate (about 17 Mbit/s) makes video look soft; any preset fixes that. Automation apps can
+apply one with `am start -a com.vmdroid.nav.LAUNCH -n com.vmdroid.nav/.Launch --es preset sharp`.
+
+On Android 8 or newer, by hand:
 
 1. Open `http://<server-ip>:47556/apk/vmdroid.apk` in the browser and install **VMDroid**. Allow installing from
    unknown sources when asked.
@@ -174,7 +196,7 @@ device right away.
 | Tap a VMDroid icon | That app opens on the server and appears on this device. If another device was streaming, this one takes over. |
 | Back / Home / Recents | Act inside the server's Android |
 | Long-press Back / Home / Recents | Act on the device itself |
-| Accessibility button | Leaves the stream. The session keeps running, so coming back is instant. |
+| Accessibility button | Opens Artemis' menu (disconnect, keyboard, stats). Outside a stream it goes home. |
 
 ## Manage the server
 

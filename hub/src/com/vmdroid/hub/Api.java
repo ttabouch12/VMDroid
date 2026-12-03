@@ -46,6 +46,16 @@ final class Api {
         } catch (Exception e) { return false; }
     }
 
+    static JSONObject postJson(Context c, String path, JSONObject body) {
+        try {
+            HttpURLConnection h = (HttpURLConnection) new URL(base(c) + path).openConnection();
+            h.setConnectTimeout(2000); h.setReadTimeout(10000); h.setDoOutput(true);
+            h.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream os = h.getOutputStream()) { os.write(body.toString().getBytes("UTF-8")); }
+            return h.getResponseCode() == 200 ? new JSONObject(read(h.getInputStream())) : null;
+        } catch (Exception e) { return null; }
+    }
+
     static String read(InputStream in) throws java.io.IOException {
         ByteArrayOutputStream bo = new ByteArrayOutputStream(); byte[] b = new byte[8192]; int n;
         while ((n = in.read(b)) > 0) bo.write(b, 0, n);

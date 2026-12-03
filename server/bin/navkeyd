@@ -15,7 +15,9 @@ ENV = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/0/bus", XDG
 ICONS = "/root/.local/share/waydroid/data/icons"
 STATE = "/var/lib/vmdroid"; DEVDIR = f"{STATE}/devices"; PROF = f"{STATE}/active.json"
 APKS = "/root/apks"; VIB = "/run/vmdroid/leds/vibrator"; MIC_FIFO = "/run/vmdroid/mic"
-FEATURES = {"battery": True, "vibration": True, "clipboard": True, "notifications": True, "mic": True, "rotation": True}
+FEATURES = {"battery": True, "vibration": True, "clipboard": True, "notifications": False, "mic": True, "rotation": True}
+LOGIN = "/etc/vmdroid/sunshine-login.json"      # Sunshine admin login, root-only, used to confirm pairing PINs
+import ssl, secrets, hmac
 os.makedirs(DEVDIR, exist_ok=True)
 
 def log(*a): print(*a, flush=True)
@@ -87,10 +89,79 @@ def on_focus(dev_id):
     apply_profile(dev_id)
     push_battery(dev_id)
 
+# ---------------------------------------------------------------- pairing without typing the Sunshine login
+def sunshine_api(path, body=None, login=None):
+    login = login or jload(LOGIN)
+    if not login: return -1
+    ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+    req = urllib.request.Request("https://127.0.0.1:47990" + path, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json", "Authorization": "Basic " +
+                                          base64.b64encode(f"{login['user']}:{login['pass']}".encode()).decode()})
+    try: return urllib.request.urlopen(req, timeout=8, context=ctx).status
+    except urllib.error.HTTPError as e: return e.code
+    except Exception: return -1
+
+def save_login(user, pw):
+    code = sunshine_api("/api/config", login={"user": user, "pass": pw})
+    if code != 200: log("Sunshine login from device rejected:", code); return False
+    os.makedirs(os.path.dirname(LOGIN), exist_ok=True)
+    fd = os.open(LOGIN, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f: json.dump({"user": user, "pass": pw}, f)
+    log("stored Sunshine login"); return True
+
+def paired_names():
+    st = jload("/root/.config/sunshine/sunshine_state.json", {})
+    return [d.get("name") for d in st.get("root", st).get("named_devices", [])]
+
+pairs = {}                      # rid -> request
+def pair_request(m, addr):
+    rid = secrets.token_hex(4)
+    r = {"rid": rid, "id": safe_id(m.get("id", "")), "name": str(m.get("name", "device"))[:40], "pin": re.sub(r"\D", "", str(m.get("pin", "")))[:4],
+         "state": "waiting", "ts": time.time(), "addr": addr}
+    if len(r["pin"]) != 4: return {"state": "bad_pin"}
+    if not jload(LOGIN): return {"state": "no_login"}
+    pairs[rid] = r
+    if not paired_names(): bg(pair_answer, rid, True, "first device")            # nothing paired yet: the first device is the owner
+    else:
+        for i, l in list(links.items()):
+            if l.trusted: l.send({"t": "pair_req", "rid": rid, "name": r["name"]})
+    log("pair request", rid, r["name"], addr)
+    return {"rid": rid, "state": r["state"]}
+
+def pair_answer(rid, allow, by):
+    r = pairs.get(rid)
+    if not r or r["state"] != "waiting": return
+    if not allow: r["state"] = "denied"; log("pair denied", rid, "by", by)
+    else:
+        code = sunshine_api("/api/pin", {"pin": r["pin"], "name": r["name"]})
+        if code == 200:
+            r["state"] = "approved"; p = profile(r["id"]); p["token"] = secrets.token_hex(16); p["name"] = r["name"]; save_profile(p)
+            r["token"] = p["token"]; log("pair approved", rid, r["name"], "by", by)
+        else: r["state"] = "error"; r["error"] = f"Sunshine answered {code}"
+    for i, l in list(links.items()):
+        if l.trusted: l.send({"t": "pair_done", "rid": rid})
+
+def pair_status(rid):
+    r = pairs.get(rid)
+    if not r: return {"state": "unknown"}
+    out = {"state": r["state"]}
+    if r["state"] == "approved": out["token"] = r.get("token")
+    if r.get("error"): out["error"] = r["error"]
+    if r["state"] == "waiting" and time.time() - r["ts"] > 300: r["state"] = out["state"] = "expired"
+    return out
+
+# devices set up before tokens existed are trusted once, on their next connection
+GRANDFATHER = f"{STATE}/.tokens-initialised"
+if not os.path.exists(GRANDFATHER):
+    for f in glob.glob(f"{DEVDIR}/*.json"):
+        p = jload(f)
+        if p and p.get("ver"): p["grandfather"] = True; json.dump(p, open(f, "w"), indent=1)
+    open(GRANDFATHER, "w").write("1")
+
 # ---------------------------------------------------------------- device links
 links = {}                      # id -> Link
 class Link:
-    def __init__(self, sock): self.sock, self.lock, self.id, self.info = sock, threading.Lock(), None, {}
+    def __init__(self, sock): self.sock, self.lock, self.id, self.info, self.trusted = sock, threading.Lock(), None, {}, False
     def send(self, obj):
         try:
             with self.lock: self.sock.sendall((json.dumps(obj) + "\n").encode())
@@ -126,8 +197,17 @@ def handle(link, m):
         p = profile(link.id)
         for k in ("model", "w", "h", "dpi", "ver"):
             if k in m: p[k] = m[k]
-        p.setdefault("name", m.get("model", link.id)); p["last_seen"] = int(time.time()); save_profile(p)
-        link.send({"t": "cfg", "features": p["features"], "active": active_id() == link.id})
+        p.setdefault("name", m.get("model", link.id)); p["last_seen"] = int(time.time())
+        tok = str(m.get("token", ""))
+        if p.get("token") and hmac.compare_digest(tok, p["token"]): link.trusted = True
+        elif p.pop("grandfather", False):
+            p["token"] = secrets.token_hex(16); link.trusted = True; link.send({"t": "token", "token": p["token"]})
+        save_profile(p)
+        link.send({"t": "cfg", "features": p["features"], "active": active_id() == link.id, "trusted": link.trusted,
+                   "need_login": not os.path.exists(LOGIN)})
+        if link.trusted:
+            for r in pairs.values():
+                if r["state"] == "waiting": link.send({"t": "pair_req", "rid": r["rid"], "name": r["name"]})
         log("link up", link.id)
     elif not link.id: return
     elif t == "ping": link.send({"t": "pong", "ts": m.get("ts")})
@@ -135,6 +215,9 @@ def handle(link, m):
     elif t == "batt": batt[link.id] = m; bg(push_battery, link.id)
     elif t == "focus" and m.get("on"): bg(on_focus, link.id)
     elif t == "rot": bg(rotate, link.id, m.get("r", 0))
+    elif t == "pair_answer" and link.trusted: bg(pair_answer, str(m.get("rid")), bool(m.get("allow")), link.id)
+    elif t == "sunshine_login" and not os.path.exists(LOGIN): bg(save_login, str(m.get("user", "")), str(m.get("pass", "")))
+    elif t == "set" and link.trusted and m.get("key", "").startswith("features."): set_value({"id": link.id, "key": m["key"], "value": m.get("value")})
     elif t == "clip" and feat(link.id, "clipboard") and isinstance(m.get("text"), str): bg(set_server_clip, m["text"][:100000])
 
 def mic_stream(sock, dev_id):
@@ -262,10 +345,12 @@ def state():
     for f in sorted(glob.glob(f"{DEVDIR}/*.json")):
         p = jload(f)
         if not p: continue
-        p = profile(p["id"]); l = links.get(p["id"])
+        p = profile(p["id"]); l = links.get(p["id"]); p.pop("token", None)
         p["online"] = l is not None; p["stats"] = l.info.get("stats") if l else None; p["battery"] = batt.get(p["id"])
         devs.append(p)
-    return {"active": active_id(), "devices": devs, "server": server_stats(), "mic_in_use": mic_on[0]}
+    pend = [{"rid": r["rid"], "name": r["name"]} for r in pairs.values() if r["state"] == "waiting" and time.time() - r["ts"] < 300]
+    return {"active": active_id(), "devices": devs, "server": server_stats(), "mic_in_use": mic_on[0], "pairing": pend,
+            "has_login": os.path.exists(LOGIN)}
 
 def set_value(m):
     p = profile(m.get("id", "")); k, v = m.get("key", ""), m.get("value")
@@ -340,6 +425,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/apps": return self.reply(apps())
         if path == "/state": return self.reply(state())
         if path == "/ping": return self.reply(b"pong", "text/plain")
+        if path == "/pair/status": return self.reply(pair_status(parse_qs(u.query).get("rid", [""])[0]))
         if path == "/speed":                                   # throughput test: N MB of zeros
             n = max(1, min(200, int(parse_qs(u.query).get("mb", ["20"])[0]))) << 20
             self.send_response(200); self.send_header("Content-Type", "application/octet-stream")
@@ -357,6 +443,12 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         try: m = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20)) or b"{}")
         except Exception: return self.reply({"ok": False}, code=400)
+        from_android = self.client_address[0].startswith("192.168.240.")     # the server's own Android (Hub app)
+        if self.path == "/pair": return self.reply(pair_request(m, self.client_address[0]))
+        if self.path == "/login" and from_android: return self.reply({"ok": save_login(str(m.get("user", "")), str(m.get("pass", "")))})
+        if self.path == "/pair/answer" and from_android: bg(pair_answer, str(m.get("rid")), bool(m.get("allow")), "hub"); return self.reply({"ok": True})
+        if self.path in ("/set", "/notif", "/notif_rm", "/pair/answer") and not from_android and not self.client_address[0].startswith("127."):
+            return self.reply({"ok": False}, code=403)
         if self.path == "/set": set_value(m)
         elif self.path == "/notif": on_notif(m)
         elif self.path == "/notif_rm": on_notif(m, removed=True)

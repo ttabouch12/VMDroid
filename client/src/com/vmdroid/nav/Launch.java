@@ -12,6 +12,11 @@ import org.json.JSONObject;
 public class Launch extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        final String preset = getIntent().getStringExtra("preset");
+        if (preset != null) {                         // apply a quality preset (also usable from automation apps)
+            if (!KeyService.startApply(Preset.get(preset))) startActivity(new Intent(this, Main.class));
+            finish(); return;
+        }
         final String pkg = getIntent().getStringExtra("pkg");
         final SharedPreferences p = Cfg.p(this);
         final String host = Cfg.live(this);

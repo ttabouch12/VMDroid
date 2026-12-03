@@ -106,7 +106,11 @@ adb connect "$IP:5555" >/dev/null 2>&1 || true; sleep 2; adb devices | tail -n +
 adb -s "$IP:5555" shell wm density 320 >/dev/null 2>&1 || true
 
 step "9/10 Sunshine login, app list, services"
-if [ -n "${VD_USER:-}" ] && [ -n "${VD_PASS:-}" ]; then sunshine --creds "$VD_USER" "$VD_PASS" >/dev/null 2>&1 || true; fi
+if [ -n "${VD_USER:-}" ] && [ -n "${VD_PASS:-}" ]; then
+  sunshine --creds "$VD_USER" "$VD_PASS" >/dev/null 2>&1 || true
+  # navkeyd confirms pairing PINs with it, so new devices never need to type it (root-only file)
+  mkdir -p /etc/vmdroid; umask 077; printf '{"user": "%s", "pass": "%s"}\n' "$VD_USER" "$VD_PASS" > /etc/vmdroid/sunshine-login.json; umask 022
+fi
 /usr/local/bin/gen-sunshine-apps
 systemctl restart sunshine-android navkeyd touchproxy
 sleep 5

@@ -50,7 +50,7 @@ public class LinkService extends Service {
     static volatile LinkService inst;
     static volatile String liveHost = null;      // address that answered (LAN or Tailscale)
     static volatile long rtt = -1;
-    static volatile boolean connected = false, micActive = false;
+    static volatile boolean connected = false, micActive = false, trusted = false;
 
     final Handler h = new Handler(Looper.getMainLooper());
     final Object wlock = new Object();
@@ -82,6 +82,7 @@ public class LinkService extends Service {
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(new NotificationChannel("link", "Server connection", NotificationManager.IMPORTANCE_MIN));
             nm.createNotificationChannel(new NotificationChannel("vm", "Server app notifications", NotificationManager.IMPORTANCE_DEFAULT));
+            nm.createNotificationChannel(new NotificationChannel("pair", "New device requests", NotificationManager.IMPORTANCE_HIGH));
         }
         goForeground(false);
         registerReceiver(battRx, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -148,7 +149,8 @@ public class LinkService extends Service {
                     Log.i(TAG, "connected to " + host);
                     int[] scr = Cfg.screen(this);
                     write(new JSONObject().put("t", "hello").put("id", Cfg.deviceId(this)).put("model", Build.MODEL)
-                            .put("w", scr[0]).put("h", scr[1]).put("dpi", scr[2]).put("ver", BuildConfigVer.NAME).put("sdk", Build.VERSION.SDK_INT));
+                            .put("w", scr[0]).put("h", scr[1]).put("dpi", scr[2]).put("ver", BuildConfigVer.NAME).put("sdk", Build.VERSION.SDK_INT)
+                            .put("token", Cfg.p(this).getString("token", "")).put("name", Cfg.deviceName()));
                     if (lastBatt != null) write(lastBatt);
                     updateStatus();
                     BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
@@ -185,7 +187,16 @@ public class LinkService extends Service {
     void handle(JSONObject m) throws Exception {
         switch (m.optString("t")) {
             case "pong": rtt = SystemClock.elapsedRealtime() - m.optLong("ts"); if (rtt >= 0) updateStatus(); break;
-            case "cfg": features = m.optJSONObject("features") != null ? m.getJSONObject("features") : new JSONObject(); break;
+            case "cfg":
+                features = m.optJSONObject("features") != null ? m.getJSONObject("features") : new JSONObject();
+                trusted = m.optBoolean("trusted");
+                // hand the Sunshine login to the server once, so new devices can pair without typing it
+                String u = Cfg.p(this).getString("user", ""), pw = Cfg.p(this).getString("pass", "");
+                if (m.optBoolean("need_login") && !u.isEmpty()) write(new JSONObject().put("t", "sunshine_login").put("user", u).put("pass", pw));
+                break;
+            case "token": Cfg.p(this).edit().putString("token", m.optString("token")).apply(); trusted = true; break;
+            case "pair_req": pairRequestNotif(m.optString("rid"), m.optString("name")); break;
+            case "pair_done": getSystemService(NotificationManager.class).cancel("pair", m.optString("rid").hashCode()); break;
             case "vib":
                 if (!on("vibration")) break;
                 long ms = Math.max(5, Math.min(5000, m.optLong("ms", 30)));
@@ -205,6 +216,27 @@ public class LinkService extends Service {
             case "notif_rm": getSystemService(NotificationManager.class).cancel("vm", m.optString("key").hashCode()); break;
             case "mic": if (m.optBoolean("on") && on("mic")) startMic(); else stopMic(); break;
         }
+    }
+
+    // ------------------------------------------------------------------ approving a new device
+    void pairRequestNotif(String rid, String name) {
+        Intent yes = new Intent(this, PairAction.class).putExtra("rid", rid).putExtra("allow", true);
+        Intent no = new Intent(this, PairAction.class).putExtra("rid", rid).putExtra("allow", false);
+        int f = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, "pair") : new Notification.Builder(this);
+        b.setSmallIcon(android.R.drawable.ic_lock_lock).setContentTitle("Allow " + name + " to use your server?")
+                .setContentText("It is asking to pair with VMDroid. Only allow it if it is yours.").setAutoCancel(true)
+                .addAction(new Notification.Action.Builder(null, "Allow", PendingIntent.getBroadcast(this, (rid + "y").hashCode(), yes, f)).build())
+                .addAction(new Notification.Action.Builder(null, "Deny", PendingIntent.getBroadcast(this, (rid + "n").hashCode(), no, f)).build());
+        getSystemService(NotificationManager.class).notify("pair", rid.hashCode(), b.build());
+    }
+
+    /** Turn a feature on or off for this device (stored on the server). */
+    static void setFeature(String name, boolean on) {
+        LinkService s = inst;
+        if (s == null) return;
+        try { s.features.put(name, on); } catch (Exception ignored) {}
+        new Thread(() -> { try { send(new JSONObject().put("t", "set").put("key", "features." + name).put("value", on)); } catch (Exception ignored) {} }).start();
     }
 
     // ------------------------------------------------------------------ clipboard (device -> server)

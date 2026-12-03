@@ -115,6 +115,23 @@ final class Cfg {
         } catch (Exception e) { return -1; }
     }
 
+    /** Wake-on-LAN magic packet to the server's host (MAC learned from the server while it was up). */
+    static void wake(Context c) {
+        String mac = p(c).getString("wol_mac", "");
+        if (!mac.matches("([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")) return;
+        try {
+            byte[] m = new byte[6]; String[] parts = mac.split(":");
+            for (int i = 0; i < 6; i++) m[i] = (byte) Integer.parseInt(parts[i], 16);
+            byte[] pkt = new byte[102];
+            for (int i = 0; i < 6; i++) pkt[i] = (byte) 0xff;
+            for (int i = 6; i < 102; i++) pkt[i] = m[(i - 6) % 6];
+            java.net.DatagramSocket ds = new java.net.DatagramSocket(); ds.setBroadcast(true);
+            for (String target : new String[]{"255.255.255.255", host(c).replaceAll("\\.\\d+$", ".255")})
+                for (int port : new int[]{9, 7}) ds.send(new java.net.DatagramPacket(pkt, pkt.length, java.net.InetAddress.getByName(target), port));
+            ds.close();
+        } catch (Exception ignored) {}
+    }
+
     static String deviceName() {
         String m = android.os.Build.MODEL, b = android.os.Build.MANUFACTURER;
         return (m.toLowerCase().startsWith(b.toLowerCase()) ? m : b.substring(0, 1).toUpperCase() + b.substring(1) + " " + m);

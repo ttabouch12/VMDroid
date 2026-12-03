@@ -145,6 +145,7 @@ VD_VENDOR_OTA=${VD_VENDOR_OTA:-}
 VD_BUILD_CLIENT=$VD_BUILD_CLIENT
 VD_SUNSHINE_URL=$VD_SUNSHINE_URL
 VD_ARTEMIS_BASE=$VD_ARTEMIS_BASE
+VD_HOST_MAC=$(ip -br link show "$(ip route show default | awk '{print $5; exit}')" 2>/dev/null | awk '{print $3}')
 EOF
 pct push "$CTID" /tmp/vmdroid.env /etc/vmdroid.env
 pct exec "$CTID" -- env VD_USER="$VD_USER" VD_PASS="$VD_PASS" bash /opt/vmdroid/server/ct-setup.sh

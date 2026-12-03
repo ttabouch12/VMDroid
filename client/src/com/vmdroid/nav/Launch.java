@@ -27,6 +27,12 @@ public class Launch extends Activity {
         new Thread(() -> {
             int[] s = Cfg.screen(this);
             String r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2], 8000);
+            if (r == null && !Cfg.p(this).getString("wol_mac", "").isEmpty()) {
+                // server asleep or off: wake it and give it time to come up
+                runOnUiThread(() -> Toast.makeText(this, "Waking your server…", Toast.LENGTH_LONG).show());
+                Cfg.wake(this);
+                for (int i = 0; i < 12 && r == null; i++) r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2], 5000);
+            }
             if (pkg != null && !pkg.isEmpty()) Cfg.udp(host, "LAUNCH " + pkg); else Cfg.udp(host, "HOME");
             // refresh stream identity (host uuid / app id) in the background
             String si = Cfg.getStr("http://" + host + ":" + Cfg.HTTP_PORT + "/stream-info", 2000);

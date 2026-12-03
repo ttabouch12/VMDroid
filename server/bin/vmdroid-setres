@@ -7,6 +7,14 @@ export XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_AD
 W=${1:-$SUNSHINE_CLIENT_WIDTH}; H=${2:-$SUNSHINE_CLIENT_HEIGHT}
 { [ -z "$W" ] || [ -z "$H" ]; } && exit 0
 S=/var/lib/vmdroid; PROF=$S/active.json; mkdir -p $S/devices
+if [ -z "$1" ]; then
+  # Sunshine launch: the client's HTTPS launch request is still open, so its address tells which device this is
+  CIP=$(ss -Htn state established '( sport = :47984 )' 2>/dev/null | awk '{print $4}' | sed -E 's/:[0-9]+$//; s/^\[//; s/\]$//; s/^::ffff://' | sort -u)
+  if [ "$(echo "$CIP" | grep -c .)" = 1 ]; then
+    DEV=$(curl -s --max-time 2 "http://127.0.0.1:47556/device-by-ip?ip=$CIP")
+    [ -n "$DEV" ] && [ "$DEV" != "{}" ] && echo "$DEV" > "$PROF" && date +%s > $S/active_by_ip
+  fi
+fi
 read -r ID PW PH DPI OVR < <(python3 - "$PROF" "$S/devices" <<'PY'
 import json, sys
 try: p = json.load(open(sys.argv[1]))

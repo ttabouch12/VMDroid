@@ -120,6 +120,7 @@ public class Main extends Activity {
         c6.addView(secondary("Install / update Artemis", v -> installArtemis()));
         c6.addView(secondary("Accessibility settings", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
         c6.addView(secondary("Pair again", v -> pair()));
+        c6.addView(secondary("Wake the server (Wake-on-LAN)", v -> { new Thread(() -> Cfg.wake(this)).start(); toast(Cfg.p(this).getString("wol_mac", "").isEmpty() ? "Server address for waking not known yet" : "Wake signal sent"); }));
         c6.addView(secondary("Open the full Android desktop", v -> startActivity(new Intent(this, Launch.class).putExtra("pkg", ""))));
         int[] s = Cfg.screen(this);
         c6.addView(label("Screen " + s[0] + "×" + s[1] + " @ " + s[2] + " dpi · " + Cfg.deviceName() + " · id " + Cfg.deviceId(this) + " · VMDroid " + BuildConfigVer.NAME, 12, dim));

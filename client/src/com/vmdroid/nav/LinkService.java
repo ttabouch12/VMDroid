@@ -82,6 +82,7 @@ public class LinkService extends Service {
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(new NotificationChannel("link", "Server connection", NotificationManager.IMPORTANCE_MIN));
             nm.createNotificationChannel(new NotificationChannel("vm", "Server app notifications", NotificationManager.IMPORTANCE_DEFAULT));
+            nm.createNotificationChannel(new NotificationChannel("apps", "New server apps", NotificationManager.IMPORTANCE_DEFAULT));
             nm.createNotificationChannel(new NotificationChannel("pair", "New device requests", NotificationManager.IMPORTANCE_HIGH));
         }
         goForeground(false);
@@ -115,7 +116,7 @@ public class LinkService extends Service {
                 .setContentTitle("VMDroid").setContentText(txt).setOngoing(true)
                 .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE)).build();
     }
-    void updateStatus() { h.post(() -> getSystemService(NotificationManager.class).notify(FG_ID, statusNotif())); }
+    void updateStatus() { h.post(() -> { getSystemService(NotificationManager.class).notify(FG_ID, statusNotif()); ServerWidget.update(this); }); }
 
     @Override public void onDestroy() {
         running = false; inst = null; connected = false;
@@ -152,6 +153,7 @@ public class LinkService extends Service {
                             .put("w", scr[0]).put("h", scr[1]).put("dpi", scr[2]).put("ver", BuildConfigVer.NAME).put("sdk", Build.VERSION.SDK_INT)
                             .put("token", Cfg.p(this).getString("token", "")).put("name", Cfg.deviceName()));
                     if (lastBatt != null) write(lastBatt);
+                    new Thread(() -> AppSync.sync(this)).start();
                     updateStatus();
                     BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
                     String line;
@@ -190,11 +192,13 @@ public class LinkService extends Service {
             case "cfg":
                 features = m.optJSONObject("features") != null ? m.getJSONObject("features") : new JSONObject();
                 trusted = m.optBoolean("trusted");
+                if (m.optString("wol_mac").length() == 17) Cfg.p(this).edit().putString("wol_mac", m.optString("wol_mac")).apply();
                 // hand the Sunshine login to the server once, so new devices can pair without typing it
                 String u = Cfg.p(this).getString("user", ""), pw = Cfg.p(this).getString("pass", "");
                 if (m.optBoolean("need_login") && !u.isEmpty()) write(new JSONObject().put("t", "sunshine_login").put("user", u).put("pass", pw));
                 break;
             case "token": Cfg.p(this).edit().putString("token", m.optString("token")).apply(); trusted = true; break;
+            case "apps": new Thread(() -> AppSync.sync(this)).start(); break;
             case "pair_req": pairRequestNotif(m.optString("rid"), m.optString("name")); break;
             case "pair_done": getSystemService(NotificationManager.class).cancel("pair", m.optString("rid").hashCode()); break;
             case "vib":

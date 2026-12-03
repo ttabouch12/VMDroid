@@ -17,7 +17,7 @@ done
 apt-get update -qq
 apt-get install -y -qq locales curl ca-certificates gpg jq python3 python3-evdev python3-venv git lzip zip unzip \
   sway grim wayland-utils xwayland udev dbus-user-session dbus-x11 pipewire pipewire-pulse wireplumber pulseaudio-utils \
-  intel-media-va-driver-non-free vainfo mesa-utils mesa-vulkan-drivers adb wl-clipboard python3-pip >/dev/null
+  intel-media-va-driver-non-free vainfo mesa-utils mesa-vulkan-drivers adb wl-clipboard python3-pip python3-pil >/dev/null
 # Waydroid's clipboard bridge needs pyclip (not packaged in Debian)
 python3 -c "import pyclip" 2>/dev/null || pip3 install -q --break-system-packages pyclip >/dev/null 2>&1 || true
 sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen; locale-gen >/dev/null 2>&1 || true

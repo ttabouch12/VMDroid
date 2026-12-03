@@ -22,6 +22,14 @@ os.makedirs(DEVDIR, exist_ok=True)
 
 def log(*a): print(*a, flush=True)
 
+def host_mac():
+    """MAC of the Proxmox host's network port (for Wake-on-LAN), written by the installer."""
+    try:
+        for l in open("/etc/vmdroid.env"):
+            if l.startswith("VD_HOST_MAC="): return l.split("=", 1)[1].strip().strip('"')
+    except Exception: pass
+    return ""
+
 # ---------------------------------------------------------------- adb into the server's Android
 ADB = "/opt/android-sdk/platform-tools/adb" if os.path.exists("/opt/android-sdk/platform-tools/adb") else (shutil.which("adb") or "adb")
 _target = [None]
@@ -84,7 +92,8 @@ def on_focus(dev_id):
     # A launch nobody announced (Artemis opened directly) belongs to the device whose stream shows up next.
     # A launch right after another device's ACTIVE is that device's and must not be claimed.
     announced = 0 <= lr.get("ts", 0) - jload(f"{STATE}/active_ts.json", {}).get("ts", 0) < 30
-    if lr and time.time() - lr.get("ts", 0) < 90 and active_id() != dev_id and not announced:
+    by_ip = abs(lr.get("ts", 0) - float((open(f"{STATE}/active_by_ip").read().strip() if os.path.exists(f"{STATE}/active_by_ip") else 0) or 0)) < 5
+    if lr and time.time() - lr.get("ts", 0) < 90 and active_id() != dev_id and not announced and not by_ip:
         p["last_w"], p["last_h"] = lr["w"], lr["h"]; save_profile(p)    # that launch was really this device's
     apply_profile(dev_id)
     push_battery(dev_id)
@@ -194,6 +203,8 @@ def handle(link, m):
     t = m.get("t")
     if t == "hello":
         link.id = safe_id(m.get("id", "")); link.info = m; links[link.id] = link
+        try: link.ip = link.sock.getpeername()[0].replace("::ffff:", "")
+        except Exception: link.ip = None
         p = profile(link.id)
         for k in ("model", "w", "h", "dpi", "ver"):
             if k in m: p[k] = m[k]
@@ -203,7 +214,7 @@ def handle(link, m):
         elif p.pop("grandfather", False):
             p["token"] = secrets.token_hex(16); link.trusted = True; link.send({"t": "token", "token": p["token"]})
         save_profile(p)
-        link.send({"t": "cfg", "features": p["features"], "active": active_id() == link.id, "trusted": link.trusted,
+        link.send({"t": "cfg", "features": p["features"], "active": active_id() == link.id, "trusted": link.trusted, "wol_mac": host_mac(),
                    "need_login": not os.path.exists(LOGIN)})
         if link.trusted:
             for r in pairs.values():
@@ -215,6 +226,7 @@ def handle(link, m):
     elif t == "batt": batt[link.id] = m; bg(push_battery, link.id)
     elif t == "focus" and m.get("on"): bg(on_focus, link.id)
     elif t == "rot": bg(rotate, link.id, m.get("r", 0))
+    elif t == "log": log(f"[{link.id}]", str(m.get("msg", ""))[:2000])
     elif t == "pair_answer" and link.trusted: bg(pair_answer, str(m.get("rid")), bool(m.get("allow")), link.id)
     elif t == "sunshine_login" and not os.path.exists(LOGIN): bg(save_login, str(m.get("user", "")), str(m.get("pass", "")))
     elif t == "set" and link.trusted and m.get("key", "").startswith("features."): set_value({"id": link.id, "key": m["key"], "value": m.get("value")})
@@ -293,6 +305,32 @@ def clip_watch():
                     clip_last[0] = text; send_active({"t": "clip", "text": text[:100000]}, "clipboard")
         except Exception: pass
         time.sleep(3)
+
+def streaming_now():
+    """True while a client is connected to Sunshine (last CONNECTED newer than last DISCONNECTED)."""
+    try:
+        out = subprocess.run(["journalctl", "-u", "sunshine-android", "-n", "400", "--no-pager", "-o", "cat"], capture_output=True, text=True, timeout=5).stdout
+        c, d = out.rfind("CLIENT CONNECTED"), out.rfind("CLIENT DISCONNECTED")
+        return c > d
+    except Exception: return True
+
+def app_watch():
+    """New or removed server apps: refresh Sunshine's list (with icon covers) and tell every device."""
+    last, pending = None, False
+    while True:
+        time.sleep(30)
+        try:
+            h = ",".join(sorted(a["pkg"] for a in apps()))
+            if not h: continue
+            if h != last:
+                first = last is None; last = h
+                subprocess.run(["/usr/local/bin/gen-sunshine-apps"], env=ENV, capture_output=True, timeout=120)
+                if not first:
+                    pending = True; log("server apps changed")
+                    for i, l in list(links.items()): l.send({"t": "apps"})
+            if pending and not streaming_now():
+                subprocess.run(["systemctl", "restart", "sunshine-android"], timeout=60); pending = False; log("Sunshine reloaded for new apps")
+        except Exception as e: log("app_watch:", e)
 
 mic_on = [False]
 def ensure_mic_source():
@@ -425,6 +463,12 @@ class H(BaseHTTPRequestHandler):
         if path == "/apps": return self.reply(apps())
         if path == "/state": return self.reply(state())
         if path == "/ping": return self.reply(b"pong", "text/plain")
+        if path == "/device-by-ip" and self.client_address[0].startswith("127."):
+            ip = parse_qs(u.query).get("ip", [""])[0]
+            for i, l in list(links.items()):
+                if getattr(l, "ip", None) == ip:
+                    p = profile(i); return self.reply({"id": i, "w": p.get("w"), "h": p.get("h"), "dpi": p.get("dpi")})
+            return self.reply({})
         if path == "/pair/status": return self.reply(pair_status(parse_qs(u.query).get("rid", [""])[0]))
         if path == "/speed":                                   # throughput test: N MB of zeros
             n = max(1, min(200, int(parse_qs(u.query).get("mb", ["20"])[0]))) << 20
@@ -475,7 +519,7 @@ def activate(parts, addr):
     s.sendto(b"READY " + (b"handoff" if old and old != dev["id"] else b"same"), addr)
     push_battery(dev["id"])
 
-for fn in (link_server, vib_watch, clip_watch, mic_watch): bg(fn)
+for fn in (link_server, vib_watch, clip_watch, mic_watch, app_watch): bg(fn)
 bg(lambda: ThreadingHTTPServer(("0.0.0.0", 47556), H).serve_forever())
 while True:
     data, addr = s.recvfrom(256)

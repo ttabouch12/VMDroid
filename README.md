@@ -26,6 +26,10 @@ at its native resolution.
 - **VMDroid Hub** inside the server's Android: per-device feature switches and text size, live ping, Wi-Fi,
   battery, server CPU / RAM / temperature, approving new devices, and Light / Dark / AMOLED themes
 - **Guided setup**: one Continue button, quality presets applied to Artemis automatically, pairing without passwords
+- **Automatic app icons**: apps you install on the server show up in Artemis with their real icons, and each device
+  offers a one-tap "add icon" for them; icons of removed apps are disabled
+- **Home-screen widget** with server status, "Open Android" and Wake-on-LAN
+- **Away from home over Tailscale**: the same icons work on mobile data
 
 ## How it works
 
@@ -198,6 +202,30 @@ device right away.
 | Long-press Back / Home / Recents | Act on the device itself |
 | Accessibility button | Opens Artemis' menu (disconnect, keyboard, stats). Outside a stream it goes home. |
 
+### Away from home (Tailscale)
+
+The installer can put the server on your tailnet (`tailscale up --hostname=vmdroid` inside the container; the
+container gets `/dev/net/tun`). Then:
+
+1. Open the login link printed by `tailscale up` once and approve the machine.
+2. In VMDroid › Advanced, put the server's Tailscale IP (100.x.y.z) in **Away-from-home address**. VMDroid uses the
+   home address when it answers and the Tailscale one otherwise.
+3. In Artemis, add the same server once by its Tailscale IP (Add PC). Artemis recognises it as the same server.
+4. If your tailnet uses access rules, allow TCP 47984, 47989, 47990, 48010, 47555–47557 and UDP 47998–48000.
+5. Use the **Data saver** preset (15 Mbit/s) on mobile data.
+
+### Phones and portrait
+
+Artemis locks the stream to landscape unless **Auto Orientation** is on, and with **Auto Invert Resolution** on it
+turns a portrait resolution back into a landscape one. The quality presets set both correctly (Auto Orientation on
+for phones, Auto Invert off). Start a stream holding the phone upright.
+
+### Wake-on-LAN
+
+The installer enables Wake-on-LAN on the host's network port. If the server does not answer, VMDroid sends a magic
+packet and waits for it; the widget and Advanced › Wake also send one. It only works on the same network (or through
+a device on it); a container cannot be woken this way, only the Proxmox host.
+
 ## Manage the server
 
 ```
@@ -232,9 +260,17 @@ These are the problems we hit while tuning, in case you build something similar:
   the container it stays unmountable and every store reports no free space. The installer now passes it in and
   keeps the custom Android properties in `waydroid.cfg`, so `waydroid upgrade` no longer wipes them.
 
+### Encoder notes (Intel UHD 620)
+
+Sunshine's VAAPI path on Intel already uses the best mode this GPU offers: HEVC, VBR with a one-frame buffer and
+the low-power encoder. There are no presets, B-frames or look-ahead to tune, so picture quality comes from bitrate:
+Artemis' default (about 17 Mbit/s) is what makes video look soft. Use 30–40 Mbit/s on the LAN. 4:4:4 and AV1 are
+not possible on this GPU. The full research behind this is in [docs/research.md](docs/research.md).
+
 ## Roadmap
 
-- Use it away from home over Tailscale or WireGuard (the companion already accepts a second, remote address)
+- One app: a thin GPL-3.0 fork of Artemis with VMDroid built in, so presets become per-app settings and new
+  devices need a single install (proof build in progress, see docs/research.md)
 - Device camera and other sensors in the server's Android
 - Rotation that follows the device (experimental switch in the Hub)
 - Interactive installer menus (like Pi-hole's) for Android version, disk, RAM and CPU

@@ -220,7 +220,7 @@ public class KeyService extends AccessibilityService {
         String ml = k == null ? null : Cfg.artemisPkg(k);
         if (k == null || ml == null) return false;
         applying = p; applyStatus = "Opening Artemis settings…";
-        k.aStep = 0; k.aPhase = 0; k.aScrolls = 0; k.aScrollDir = 1; k.aStepAt = System.currentTimeMillis(); k.aRes = p.resolution(k);
+        k.aTrace.setLength(0); k.aStep = 0; k.aPhase = 0; k.aScrolls = 0; k.aScrollDir = 1; k.aStepAt = System.currentTimeMillis(); k.aRes = p.resolution(k);
         Intent i = new Intent(); i.setComponent(new android.content.ComponentName(ml, "com.limelight.PcView"));
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         k.startActivity(i);
@@ -228,7 +228,13 @@ public class KeyService extends AccessibilityService {
         return true;
     }
 
-    void applyNext(String status) { aStep++; aPhase = 0; aScrolls = 0; aScrollDir = 1; aStepAt = System.currentTimeMillis(); if (status != null) applyStatus = status; }
+    final StringBuilder aTrace = new StringBuilder();
+    void sendTrace(String result) {
+        final String msg = "preset " + (applying != null ? applying.key : "") + " " + aRes + " -> " + result + " | " + aTrace;
+        aTrace.setLength(0);
+        new Thread(() -> { try { LinkService.send(new org.json.JSONObject().put("t", "log").put("msg", msg)); } catch (Exception ignored) {} }).start();
+    }
+    void applyNext(String status) { aTrace.append(aStep).append(':').append(aScrolls).append(' '); aStep++; aPhase = 0; aScrolls = 0; aScrollDir = 1; aStepAt = System.currentTimeMillis(); if (status != null) applyStatus = status; }
 
     void tickApply() {
         Preset p = applying;
@@ -269,12 +275,18 @@ public class KeyService extends AccessibilityService {
                 case 6: if (pickList(root, "Video frame pacing", "Balanced")) applyNext("Frame pacing…"); break;
                 case 7: if (setCheck(root, "LFR (Experimental)", true)) applyNext(null); break;
                 case 8: if (setCheck(root, "Auto Invert Resolution", false)) applyNext(null); break;
-                case 9: if (setCheck(root, "Back Menu", true)) applyNext("Saving…"); break;
-                case 10: // leave settings so Artemis saves them
+                case 9: { // phones: Artemis forces landscape unless Auto Orientation is on
+                    int[] sc = Cfg.screen(this);
+                    boolean phone = Math.max(sc[0], sc[1]) / (float) Math.min(sc[0], sc[1]) > 1.5f;
+                    if (setCheck(root, "Auto Orientation", phone)) applyNext(null);
+                    break; }
+                case 10: if (setCheck(root, "Back Menu", true)) applyNext("Saving…"); break;
+                case 11: // leave settings so Artemis saves them
                     performGlobalAction(GLOBAL_ACTION_BACK); done = true; break;
             }
         } catch (Exception e) { Log.w(TAG, "apply: " + e); }
         if (done) {
+            sendTrace("ok");
             Cfg.p(this).edit().putString("preset", p.key).apply();
             applyStatus = "✓ " + p.name + " applied (" + aRes + ", " + p.fps + " fps, " + p.mbps + " Mbit/s)";
             applying = null; toast("VMDroid: " + applyStatus);
@@ -285,6 +297,9 @@ public class KeyService extends AccessibilityService {
     }
 
     void applyFail(String why) {
+        AccessibilityNodeInfo r = getRootInActiveWindow();
+        aTrace.append("FAIL step ").append(aStep).append(" phase ").append(aPhase).append(" window ").append(r == null ? "?" : r.getPackageName());
+        sendTrace(why);
         applyStatus = "✗ Could not apply automatically (" + why + "). Set it by hand in Artemis › Settings.";
         applying = null; toast(applyStatus);
     }

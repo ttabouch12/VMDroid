@@ -5,7 +5,11 @@ them to any Android device on your network, so they feel installed there. The ol
 sends touches; the server does the work. A 2016 tablet with a beautiful AMOLED screen can run today's apps smoothly
 at its native resolution.
 
-<!-- Screenshots coming soon: tablet home, app drawer, Aurora Store, companion app, phone layout (docs/screenshots/) -->
+| Tablet (Galaxy Tab S2) | Tablet app drawer | VMDroid companion | Same server as a phone | Phone app drawer |
+|---|---|---|---|---|
+| ![tablet home](docs/screenshots/tablet-home.png) | ![tablet apps](docs/screenshots/tablet-apps.png) | ![companion](docs/screenshots/companion.png) | ![phone home](docs/screenshots/phone-home.png) | ![phone apps](docs/screenshots/phone-apps.png) |
+
+*Screenshots are from the server. The same Android resizes itself for each device that connects: 1152×1536 for the tablet, 1080×2340 for a phone.*
 
 ## What you get
 

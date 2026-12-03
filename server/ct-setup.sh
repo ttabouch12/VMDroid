@@ -61,10 +61,19 @@ if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then
   esac
 fi
 P=/var/lib/waydroid/waydroid_base.prop
-while read -r line; do
-  [[ -z "$line" || "$line" == \#* ]] && continue
-  k=${line%%=*}; sed -i "/^${k//./\\.}=/d" "$P"; echo "$line" >> "$P"
-done < "$SRC"/config/waydroid.props
+# Custom props live in waydroid.cfg [properties] so `waydroid upgrade` keeps them; the upgrade also
+# regenerates the LXC node list, which picks up /dev/fuse (Android shared storage).
+python3 - "$SRC"/config/waydroid.props <<'PY'
+import configparser, sys
+p = "/var/lib/waydroid/waydroid.cfg"; c = configparser.ConfigParser(); c.optionxform = str; c.read(p)
+if not c.has_section("properties"): c.add_section("properties")
+for l in open(sys.argv[1]):
+    l = l.strip()
+    if l and not l.startswith("#") and "=" in l:
+        k, v = l.split("=", 1); c["properties"][k] = v
+c.write(open(p, "w"))
+PY
+waydroid upgrade -o >/dev/null 2>&1 || true
 systemctl enable --now waydroid-container >/dev/null 2>&1
 
 step "6/10 ARM app support (libhoudini)"

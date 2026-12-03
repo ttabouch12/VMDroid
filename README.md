@@ -180,6 +180,9 @@ These are the problems we hit while tuning, in case you build something similar:
 - **Frame pacing on old SoCs.** Artemis *Balanced* pacing with *LFR* gave 59 fps on the Tab S2. *Smoothest video*
   and *lowest latency* dropped frames while the finger was on the screen.
 - **Flings.** `debug.velocitytracker.strategy=lsq2` gives steadier fling speed from streamed touch.
+- **"Storage full" in the Play Store.** Android's shared storage is a FUSE mount. Without `/dev/fuse` passed into
+  the container it stays unmountable and every store reports no free space. The installer now passes it in and
+  keeps the custom Android properties in `waydroid.cfg`, so `waydroid upgrade` no longer wipes them.
 
 ## Roadmap
 

@@ -118,6 +118,12 @@ if [ $EXISTS = 0 ]; then
 else
   echo "container $CTID exists — updating it in place"
 fi
+# Android's shared storage (/storage/emulated, the Play Store's "free space") is a FUSE mount: without /dev/fuse it stays unmountable
+CONF=/etc/pve/lxc/$CTID.conf
+if ! grep -q 'dev/fuse' "$CONF"; then
+  echo "lxc.mount.entry: /dev/fuse dev/fuse none bind,create=file 0 0" >> "$CONF"
+  pct status "$CTID" | grep -q running && pct reboot "$CTID"
+fi
 mkdir -p /dev/input
 pct status "$CTID" | grep -q running || pct start "$CTID"
 for i in $(seq 1 60); do pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 2; done

@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+import json, subprocess, os, re
+def sway_dbus():
+    import glob
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            if open(d+"/comm").read().strip() == "sway":
+                for kv in open(d+"/environ","rb").read().split(b"\0"):
+                    if kv.startswith(b"DBUS_SESSION_BUS_ADDRESS="): return kv.split(b"=",1)[1].decode()
+        except Exception: pass
+env = dict(os.environ, XDG_RUNTIME_DIR="/run/user/0", WAYLAND_DISPLAY="wayland-1")
+if sway_dbus(): env["DBUS_SESSION_BUS_ADDRESS"] = sway_dbus()
+out = subprocess.run(["waydroid", "app", "list"], capture_output=True, text=True, env=env).stdout
+apps, name = [], None
+for line in out.splitlines():
+    m = re.match(r"\s*Name:\s*(.+)", line)
+    if m: name = m.group(1).strip(); continue
+    m = re.match(r"\s*packageName:\s*(\S+)", line)
+    if m and name:
+        apps.append({"name": name, "detached": [f"python3 -c \"import socket;socket.socket(2,2).sendto(b'LAUNCH {m.group(1)}',('127.0.0.1',47555))\""],
+                     "auto-detach": "true", "wait-all": "false"}); name = None
+apps.sort(key=lambda a: a["name"].lower())
+apps.insert(0, {"name": "Android", "detached": ["waydroid show-full-ui"], "auto-detach": "true"})
+json.dump({"env": {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/0/bus", "XDG_RUNTIME_DIR": "/run/user/0", "WAYLAND_DISPLAY": "wayland-1"}, "apps": apps}, open("/root/.config/sunshine/apps.json", "w"), indent=2)
+print(f"{len(apps)} apps written")

@@ -1,0 +1,121 @@
+package com.vmdroid.nav;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.provider.Settings;
+import android.util.Base64;
+import android.util.DisplayMetrics;
+import android.view.WindowManager;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URL;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+/** Shared settings and small network helpers. */
+final class Cfg {
+    static final int NAV_PORT = 47555, HTTP_PORT = 47556, SUNSHINE_HTTP = 47989, SUNSHINE_API = 47990;
+
+    static SharedPreferences p(Context c) { return c.getSharedPreferences("p", 0); }
+    static String host(Context c) { return p(c).getString("host", ""); }
+
+    static String deviceId(Context c) {
+        String id = p(c).getString("devid", null);
+        if (id == null) {
+            String a = Settings.Secure.getString(c.getContentResolver(), Settings.Secure.ANDROID_ID);
+            id = (android.os.Build.MODEL.replaceAll("[^A-Za-z0-9]", "") + "-" + (a == null ? "x" : a.substring(0, Math.min(6, a.length()))));
+            p(c).edit().putString("devid", id).apply();
+        }
+        return id;
+    }
+
+    /** Physical portrait size and density of this device. */
+    static int[] screen(Context c) {
+        DisplayMetrics m = new DisplayMetrics();
+        ((WindowManager) c.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getRealMetrics(m);
+        return new int[]{Math.min(m.widthPixels, m.heightPixels), Math.max(m.widthPixels, m.heightPixels), m.densityDpi};
+    }
+
+    static void udp(String host, String msg) {
+        try (DatagramSocket s = new DatagramSocket()) {
+            byte[] b = msg.getBytes();
+            s.send(new DatagramPacket(b, b.length, InetAddress.getByName(host), NAV_PORT));
+        } catch (Exception ignored) {}
+    }
+
+    /** Send and wait for a reply (used for the device hand-off handshake). */
+    static String udpAsk(String host, String msg, int timeoutMs) {
+        try (DatagramSocket s = new DatagramSocket()) {
+            s.setSoTimeout(timeoutMs);
+            byte[] b = msg.getBytes();
+            s.send(new DatagramPacket(b, b.length, InetAddress.getByName(host), NAV_PORT));
+            byte[] r = new byte[128];
+            DatagramPacket in = new DatagramPacket(r, r.length);
+            s.receive(in);
+            return new String(in.getData(), 0, in.getLength());
+        } catch (Exception e) { return null; }
+    }
+
+    static byte[] get(String url, int timeoutMs) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(timeoutMs); c.setReadTimeout(Math.max(timeoutMs, 15000));
+            if (c.getResponseCode() != 200) return null;
+            return readAll(c.getInputStream());
+        } catch (Exception e) { return null; }
+    }
+
+    static String getStr(String url, int timeoutMs) {
+        byte[] b = get(url, timeoutMs);
+        return b == null ? null : new String(b);
+    }
+
+    static byte[] readAll(InputStream in) throws java.io.IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream(); byte[] buf = new byte[16384]; int n;
+        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        in.close(); return bo.toByteArray();
+    }
+
+    /** POST the Artemis pairing PIN to Sunshine's web API (self-signed cert, LAN only). Returns HTTP code or -1. */
+    static int sendPin(Context c, String pin, String name) {
+        try {
+            String host = host(c);
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, new TrustManager[]{new X509TrustManager() {
+                public void checkClientTrusted(X509Certificate[] a, String b) {}
+                public void checkServerTrusted(X509Certificate[] a, String b) {}
+                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            }}, null);
+            HttpsURLConnection h = (HttpsURLConnection) new URL("https://" + host + ":" + SUNSHINE_API + "/api/pin").openConnection();
+            h.setSSLSocketFactory(ctx.getSocketFactory());
+            final String expect = host;
+            h.setHostnameVerifier((HostnameVerifier) (hn, s) -> hn.equals(expect));
+            String auth = p(c).getString("user", "") + ":" + p(c).getString("pass", "");
+            h.setRequestProperty("Authorization", "Basic " + Base64.encodeToString(auth.getBytes(), Base64.NO_WRAP));
+            h.setRequestProperty("Content-Type", "application/json");
+            h.setDoOutput(true); h.setConnectTimeout(5000); h.setReadTimeout(8000);
+            JSONObject o = new JSONObject(); o.put("pin", pin); o.put("name", name);
+            try (OutputStream os = h.getOutputStream()) { os.write(o.toString().getBytes()); }
+            return h.getResponseCode();
+        } catch (Exception e) { return -1; }
+    }
+
+    static String artemisPkg(Context c) {
+        for (String pk : new String[]{"com.limelight.noir", "com.limelight"}) {
+            try { c.getPackageManager().getPackageInfo(pk, 0); return pk; } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    private Cfg() {}
+}

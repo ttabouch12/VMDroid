@@ -1,0 +1,12 @@
+sunshine_name = @NAME@
+capture = @CAPTURE@
+encoder = vaapi
+adapter_name = /dev/dri/renderD128
+hevc_mode = 2
+av1_mode = 0
+origin_web_ui_allowed = lan
+file_apps = /root/.config/sunshine/apps.json
+min_log_level = info
+system_tray = disabled
+minimum_fps_target = 60
+global_prep_cmd = [{"do":"/usr/local/bin/vmdroid-setres","undo":""}]

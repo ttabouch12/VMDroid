@@ -1,0 +1,48 @@
+#!/bin/bash
+# vmdroid — manage the VMDroid server from the Proxmox host.
+set -uo pipefail
+. /etc/vmdroid-host.conf 2>/dev/null || { echo "VMDroid is not installed (missing /etc/vmdroid-host.conf)"; exit 1; }
+C="pct exec $CTID --"
+ENVS="export XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus"
+SVCS="android-session sunshine-android navkeyd touchproxy"
+adbt(){ $C bash -c "$ENVS; T=\$(waydroid status | awk '/IP address/{print \$3}'):5555; adb connect \$T >/dev/null 2>&1; adb -s \$T $*"; }
+
+case "${1:-help}" in
+  status)
+    pct status "$CTID"
+    $C bash -c "$ENVS; for s in $SVCS; do printf '  %-18s %s\n' \$s \$(systemctl is-active \$s); done; waydroid status | head -2; echo; cat /var/lib/vmdroid/active.json 2>/dev/null && echo; tail -3 /var/log/vmdroid.log 2>/dev/null; echo; echo \"IP: \$(hostname -I | awk '{print \$1}')\"" ;;
+  logs)      $C journalctl -u "${2:-sunshine-android}" -n "${3:-60}" --no-pager -o cat ;;
+  restart)   if [ -n "${2:-}" ]; then $C systemctl restart "$2"; else $C bash -c "systemctl restart android-session; sleep 40; systemctl restart sunshine-android navkeyd touchproxy"; fi; echo restarted ;;
+  setres)    [ $# -ge 3 ] || { echo "usage: vmdroid setres WIDTH HEIGHT [DENSITY]"; exit 1; }; $C /usr/local/bin/vmdroid-setres "$2" "$3" "${4:-}" ;;
+  install-apk)
+    [ -f "${2:-}" ] || { echo "usage: vmdroid install-apk FILE.apk"; exit 1; }
+    pct push "$CTID" "$2" /tmp/install.apk && adbt install -r /tmp/install.apk && $C /usr/local/bin/gen-sunshine-apps && $C systemctl restart navkeyd ;;
+  apps)      $C bash -c "$ENVS; /usr/local/bin/gen-sunshine-apps && python3 -c \"import json;[print(' ',a['name']) for a in json.load(open('/root/.config/sunshine/apps.json'))['apps']]\"" ;;
+  adb)       shift; adbt "$@" ;;
+  shell)     pct enter "$CTID" ;;
+  android-shell) adbt shell ;;
+  password)  [ $# -ge 3 ] || { echo "usage: vmdroid password USER PASS"; exit 1; }; $C sunshine --creds "$2" "$3" && $C systemctl restart sunshine-android ;;
+  update)
+    D=${2:-$(pwd)}; [ -f "$D/server/ct-setup.sh" ] || { echo "usage: vmdroid update [path-to-vmdroid-repo]"; exit 1; }
+    tar -C "$D" -czf /tmp/vmdroid-src.tgz server client && pct push "$CTID" /tmp/vmdroid-src.tgz /tmp/vmdroid-src.tgz
+    $C bash -c "rm -rf /opt/vmdroid && mkdir -p /opt/vmdroid && tar -C /opt/vmdroid -xzf /tmp/vmdroid-src.tgz && rm -f /root/apks/vmdroid.apk && bash /opt/vmdroid/server/ct-setup.sh" ;;
+  backup)    vzdump "$CTID" --mode snapshot --compress zstd ${2:+--dumpdir "$2"} ;;
+  devices)   $C bash -c "cat /var/lib/vmdroid/active.json; echo; grep setres /var/log/vmdroid.log | tail -10" ;;
+  *) cat <<EOF
+vmdroid — VMDroid server control (container $CTID)
+  status                 services, Android state, active device
+  logs [svc] [n]         journal of a service (default sunshine-android)
+  restart [svc]          restart everything (or one service)
+  setres W H [dpi]       force the Android screen size / density
+  install-apk FILE       install an APK into the server's Android
+  apps                   rebuild + list the streamable app list
+  adb ARGS…              run adb against the server's Android
+  android-shell          adb shell into Android
+  shell                  root shell in the container
+  password USER PASS     change the Sunshine / device login
+  update [repo-dir]      push a newer VMDroid version and re-run setup
+  devices                last connected device + resize history
+  backup [dir]           vzdump snapshot of the container
+EOF
+  ;;
+esac

@@ -1,0 +1,3 @@
+<resources>
+  <string name="desc">VMDroid: while a stream is open, Back / Home / Recents go to the Android server (long-press = this device). The accessibility button leaves the stream. Also used once to pair Artemis with your server automatically.</string>
+</resources>

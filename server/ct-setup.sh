@@ -1,0 +1,105 @@
+#!/bin/bash
+# VMDroid container setup. Runs INSIDE the Debian 13 LXC as root (install.sh calls it).
+# Safe to re-run: every step checks what is already done.
+set -euo pipefail
+SRC=$(cd "$(dirname "$0")" && pwd)
+. /etc/vmdroid.env
+export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+export XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+step(){ echo; echo "==> $*"; }
+
+step "1/10 Packages (Sway, PipeWire, VA-API non-free for HEVC encode, adb)"
+for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do
+  [ -f "$f" ] || continue
+  sed -i -E '/deb.debian.org/ { /non-free( |$)/! s/(main( contrib)?)( non-free-firmware)?/main contrib non-free non-free-firmware/ }' "$f"
+  sed -i -E 's/^(Components:.*main)( contrib)?( non-free-firmware)?$/\1 contrib non-free non-free-firmware/' "$f"
+done
+apt-get update -qq
+apt-get install -y -qq locales curl ca-certificates gpg jq python3 python3-evdev python3-venv git lzip zip unzip \
+  sway grim wayland-utils xwayland udev dbus-user-session dbus-x11 pipewire pipewire-pulse wireplumber pulseaudio-utils \
+  intel-media-va-driver-non-free vainfo mesa-utils mesa-vulkan-drivers adb >/dev/null
+sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen; locale-gen >/dev/null 2>&1 || true
+systemctl enable --now systemd-udevd >/dev/null 2>&1 || true
+
+step "2/10 Waydroid"
+if ! command -v waydroid >/dev/null; then
+  curl -fsS https://repo.waydro.id | bash >/dev/null 2>&1 || curl -fsS https://repo.waydro.id | bash -s bookworm >/dev/null
+  apt-get install -y -qq waydroid >/dev/null
+fi
+waydroid --version
+
+step "3/10 Sunshine"
+if ! command -v sunshine >/dev/null; then
+  curl -fsSL -o /tmp/sunshine.deb "$VD_SUNSHINE_URL"
+  apt-get install -y -qq /tmp/sunshine.deb >/dev/null
+fi
+sunshine --version 2>&1 | head -1 || true
+
+step "4/10 VMDroid files"
+install -m 755 "$SRC"/bin/navkeyd "$SRC"/bin/touchproxy "$SRC"/bin/vmdroid-setres "$SRC"/bin/gen-sunshine-apps /usr/local/bin/
+install -m 644 "$SRC"/systemd/*.service /etc/systemd/system/
+mkdir -p /etc/libinput /root/.config/sway /root/.config/sunshine /var/lib/vmdroid /root/apks
+install -m 644 "$SRC"/config/local-overrides.quirks /etc/libinput/local-overrides.quirks
+OUT=$([ "$VD_BACKEND" = drm ] && echo "$VD_OUTPUT" || echo HEADLESS-1)
+sed -e "s/@OUTPUT@/$OUT/g" -e "s/@MODE@/${VD_MODE}@60Hz/" "$SRC"/config/sway.config.in > /root/.config/sway/config
+CAP=$([ "$VD_BACKEND" = drm ] && echo kms || echo wlr)
+sed -e "s/@NAME@/$VD_NAME/" -e "s/@CAPTURE@/$CAP/" "$SRC"/config/sunshine.conf.in > /root/.config/sunshine/sunshine.conf
+systemctl daemon-reload
+
+step "5/10 Android image (LineageOS + ${VD_GAPPS:-GAPPS}; first run downloads ~1 GB)"
+if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then waydroid init -s "${VD_GAPPS:-GAPPS}" 2>&1 | tail -3; fi
+P=/var/lib/waydroid/waydroid_base.prop
+while read -r line; do
+  [[ -z "$line" || "$line" == \#* ]] && continue
+  k=${line%%=*}; sed -i "/^${k//./\\.}=/d" "$P"; echo "$line" >> "$P"
+done < "$SRC"/config/waydroid.props
+systemctl enable --now waydroid-container >/dev/null 2>&1
+
+step "6/10 ARM app support (libhoudini)"
+if ! grep -q libhoudini "$P"; then
+  [ -d /opt/waydroid_script ] || git clone -q --depth 1 https://github.com/casualsnek/waydroid_script /opt/waydroid_script
+  cd /opt/waydroid_script
+  [ -d venv ] || { python3 -m venv venv && venv/bin/pip install -q -r requirements.txt; }
+  venv/bin/python3 main.py install libhoudini 2>&1 | tail -2
+  cd /
+fi
+
+step "7/10 Start the Android session"
+systemctl enable --now session-dbus >/dev/null 2>&1
+systemctl enable android-session navkeyd touchproxy sunshine-android >/dev/null 2>&1
+systemctl restart android-session
+for i in $(seq 1 90); do waydroid status 2>/dev/null | grep -q "Session:.*RUNNING" && break; sleep 2; done
+sleep 8; waydroid status | head -3
+
+step "8/10 Internal adb access (app launching + navigation keys)"
+[ -f /root/.android/adbkey.pub ] || { adb start-server >/dev/null 2>&1; sleep 1; adb kill-server >/dev/null 2>&1 || true; }
+KEY=$(cat /root/.android/adbkey.pub)
+waydroid shell -- sh -c "mkdir -p /data/misc/adb; grep -qF '$KEY' /data/misc/adb/adb_keys 2>/dev/null || echo '$KEY' >> /data/misc/adb/adb_keys; chown 1000:2000 /data/misc/adb/adb_keys; chmod 640 /data/misc/adb/adb_keys"
+IP=$(waydroid status | awk '/IP address/{print $3}')
+adb connect "$IP:5555" >/dev/null 2>&1 || true; sleep 2; adb devices | tail -n +2
+adb -s "$IP:5555" shell wm density 320 >/dev/null 2>&1 || true
+
+step "9/10 Sunshine login, app list, services"
+if [ -n "${VD_USER:-}" ] && [ -n "${VD_PASS:-}" ]; then sunshine --creds "$VD_USER" "$VD_PASS" >/dev/null 2>&1 || true; fi
+/usr/local/bin/gen-sunshine-apps
+systemctl restart sunshine-android navkeyd touchproxy
+sleep 5
+for s in android-session sunshine-android navkeyd touchproxy; do echo "  $s: $(systemctl is-active $s)"; done
+
+step "10/10 Client downloads (Artemis, Aurora Store, VMDroid companion)"
+cd /root/apks
+for v in arm64-v8a:artemis.apk armeabi-v7a:artemis-armv7.apk x86_64:artemis-x86_64.apk; do
+  abi=${v%%:*}; f=${v#*:}
+  [ -s "$f" ] || curl -fsSL -o "$f" "${VD_ARTEMIS_BASE}/app-nonRoot_game-${abi}-pre-release.apk" || rm -f "$f"
+done
+if [ ! -s aurora.apk ]; then
+  V=$(curl -fsSL https://f-droid.org/api/v1/packages/com.aurora.store | jq -r .suggestedVersionCode)
+  curl -fsSL -o aurora.apk "https://f-droid.org/repo/com.aurora.store_${V}.apk" || rm -f aurora.apk
+fi
+[ -s aurora.apk ] && adb -s "$IP:5555" install -r aurora.apk 2>&1 | tail -1 || true
+if [ ! -s vmdroid.apk ]; then
+  if [ "${VD_BUILD_CLIENT:-1}" = 1 ]; then bash "$SRC"/../client/build-in-ct.sh && cp /root/vmdroid.apk /root/apks/vmdroid.apk
+  elif [ -n "${VD_CLIENT_URL:-}" ]; then curl -fsSL -o vmdroid.apk "$VD_CLIENT_URL"; fi
+fi
+ls -la /root/apks
+echo; echo "VMDroid server ready on $(hostname -I | awk '{print $1}')"

@@ -1,0 +1,3 @@
+[Sunshine touch passthrough is touch-only]
+MatchName=Touch passthrough
+AttrEventCode=-BTN_LEFT;-BTN_RIGHT;-BTN_MIDDLE;

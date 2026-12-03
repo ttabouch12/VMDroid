@@ -1,0 +1,15 @@
+# VMDroid compositor: one fullscreen Android window on a (virtual) display, captured by Sunshine.
+output @OUTPUT@ mode --custom @MODE@ scale 1 bg #000000 solid_color
+output * bg #000000 solid_color
+default_border none
+default_floating_border none
+focus_follows_mouse no
+seat * hide_cursor 500
+input type:touch map_to_output @OUTPUT@
+input type:tablet_tool map_to_output @OUTPUT@
+for_window [app_id=".*"] fullscreen enable
+for_window [class=".*"] fullscreen enable
+exec pipewire
+exec wireplumber
+exec pipewire-pulse
+exec sh -c 'for i in $(seq 1 60); do [ -S /run/user/0/pulse/native ] && break; sleep 0.5; done; exec waydroid show-full-ui'

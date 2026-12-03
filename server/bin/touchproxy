@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+# Grab Sunshine's "Touch passthrough" (touch + stray BTN_LEFT => wlroots also makes it a pointer)
+# and re-emit a clean, touch-only multitouch device so Android sees pure touch.
+import evdev, time, sys
+from evdev import UInput, ecodes as e
+KEEP_ABS = {e.ABS_X, e.ABS_Y, e.ABS_MT_SLOT, e.ABS_MT_TRACKING_ID, e.ABS_MT_POSITION_X, e.ABS_MT_POSITION_Y,
+            e.ABS_MT_PRESSURE, e.ABS_MT_TOUCH_MAJOR, e.ABS_MT_TOUCH_MINOR, e.ABS_MT_ORIENTATION, e.ABS_PRESSURE}
+def find():
+    for p in evdev.list_devices():
+        try:
+            d = evdev.InputDevice(p)
+            if d.name == "Touch passthrough": return d
+        except Exception: pass
+def run(src):
+    absinfo = [(c, i) for c, i in src.capabilities(absinfo=True).get(e.EV_ABS, []) if c in KEEP_ABS]
+    caps = {e.EV_KEY: [e.BTN_TOUCH], e.EV_ABS: absinfo}
+    ui = UInput(caps, name="clean-touch", input_props=[e.INPUT_PROP_DIRECT])
+    src.grab()
+    print("proxying", src.path, flush=True)
+    try:
+        for ev in src.read_loop():
+            if ev.type == e.EV_KEY and ev.code != e.BTN_TOUCH: continue
+            if ev.type == e.EV_ABS and ev.code not in KEEP_ABS: continue
+            if ev.type in (e.EV_KEY, e.EV_ABS, e.EV_SYN, e.EV_MSC):
+                if ev.type == e.EV_MSC: continue
+                ui.write(ev.type, ev.code, ev.value)
+    except OSError:
+        pass
+    finally:
+        ui.close(); print("source gone", flush=True)
+while True:
+    d = find()
+    if d: run(d)
+    time.sleep(0.5)

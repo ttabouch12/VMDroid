@@ -1,0 +1,8 @@
+[Unit]
+Description=Fixed session D-Bus for the Android session
+[Service]
+ExecStartPre=/bin/mkdir -p -m 0700 /run/user/0
+ExecStartPre=/bin/rm -f /run/user/0/bus
+ExecStart=/usr/bin/dbus-daemon --session --nofork --nopidfile --address=unix:path=/run/user/0/bus
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# Tablet bridge.  UDP 47555: "BACK" / "HOME" / "RECENTS" (keys)  |  "LAUNCH <pkg>" (open app)
+#                 HTTP 47556: /apps (JSON list)  |  /icon/<pkg> (PNG)
+import socket, time, subprocess, threading, json, os, re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from evdev import UInput, ecodes as e
+ENV = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/0/bus", XDG_RUNTIME_DIR="/run/user/0", WAYLAND_DISPLAY="wayland-1")
+ICONS = "/root/.local/share/waydroid/data/icons"
+# VMDroid nav/launch bridge
+COMBOS = {"BACK": [e.KEY_ESC], "HOME": [e.KEY_HOMEPAGE], "RECENTS": [580]}
+ui = UInput({e.EV_KEY: [e.KEY_ESC, e.KEY_LEFTALT, e.KEY_TAB, e.KEY_HOMEPAGE, 580]}, name="navkey-bridge")
+def press(keys):
+    for k in keys: ui.write(e.EV_KEY, k, 1); ui.syn(); time.sleep(0.005)
+    time.sleep(0.02)
+    for k in reversed(keys): ui.write(e.EV_KEY, k, 0); ui.syn()
+def run(*cmd): subprocess.Popen(list(cmd), env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+import shutil
+ADB = "/opt/android-sdk/platform-tools/adb" if os.path.exists("/opt/android-sdk/platform-tools/adb") else (shutil.which("adb") or "adb")
+_target = [None]
+def target():
+    if _target[0] is None:
+        out = subprocess.run(["waydroid", "status"], capture_output=True, text=True, env=ENV).stdout
+        m = re.search(r"IP address:\s*(\S+)", out)
+        _target[0] = (m.group(1) if m else "192.168.240.112") + ":5555"
+        subprocess.run([ADB, "connect", _target[0]], capture_output=True, timeout=10)
+    return _target[0]
+def adb(cmd):
+    for attempt in range(2):
+        try:
+            r = subprocess.run([ADB, "-s", target(), "shell", cmd], capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and "error" not in r.stderr.lower(): return r.stdout
+        except Exception: pass
+        _target[0] = None
+    return ""
+KEYS = {"BACK": "4", "HOME": "3", "RECENTS": "187"}
+def full_ui():
+    sock = [f for f in os.listdir("/run/user/0") if f.startswith("sway-ipc")]
+    for f in sock:
+        try:
+            tree = subprocess.run(["swaymsg", "-s", "/run/user/0/" + f, "-t", "get_tree"], capture_output=True, text=True, env=ENV).stdout
+            if tree: return '"app_id": "Waydroid"' in tree
+        except Exception: pass
+    return True
+def launch(pkg):
+    if not full_ui():
+        subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1.5)
+    adb(f"am start -n $(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {pkg} | tail -1)")
+def apps():
+    out = subprocess.run(["waydroid", "app", "list"], capture_output=True, text=True, env=ENV).stdout
+    res, name = [], None
+    for line in out.splitlines():
+        m = re.match(r"\s*Name:\s*(.+)", line)
+        if m: name = m.group(1).strip(); continue
+        m = re.match(r"\s*packageName:\s*(\S+)", line)
+        if m and name: res.append({"name": name, "pkg": m.group(1)}); name = None
+    return sorted(res, key=lambda a: a["name"].lower())
+import urllib.request
+APPID_FILE = "/var/lib/vmdroid/appid"
+def stream_info():
+    info = {"appname": "Android", "appid": "1560383409"}
+    try: info["appid"] = open(APPID_FILE).read().strip() or info["appid"]
+    except Exception: pass
+    try:
+        x = urllib.request.urlopen("http://127.0.0.1:47989/serverinfo", timeout=3).read().decode()
+        info["uuid"] = re.search(r"<uniqueid>([^<]+)", x).group(1)
+        info["hostname"] = re.search(r"<hostname>([^<]+)", x).group(1)
+        cg = re.search(r"<currentgame>(\d+)", x)
+        if cg and cg.group(1) != "0":
+            info["appid"] = cg.group(1); os.makedirs("/var/lib/vmdroid", exist_ok=True); open(APPID_FILE, "w").write(cg.group(1))
+    except Exception: pass
+    return info
+APKS = "/root/apks"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        if self.path == "/stream-info":
+            body, ctype = json.dumps(stream_info()).encode(), "application/json"
+        elif self.path.startswith("/apk/") and re.fullmatch(r"[\w.-]+\.apk", self.path[5:]) and os.path.exists(f"{APKS}/{self.path[5:]}"):
+            body, ctype = open(f"{APKS}/{self.path[5:]}", "rb").read(), "application/vnd.android.package-archive"
+        elif self.path == "/apps":
+            body, ctype = json.dumps(apps()).encode(), "application/json"
+        elif self.path.startswith("/icon/") and re.fullmatch(r"[\w.]+", self.path[6:]) and os.path.exists(f"{ICONS}/{self.path[6:]}.png"):
+            body, ctype = open(f"{ICONS}/{self.path[6:]}.png", "rb").read(), "image/png"
+        else:
+            self.send_response(404); self.end_headers(); return
+        self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+threading.Thread(target=lambda: ThreadingHTTPServer(("0.0.0.0", 47556), H).serve_forever(), daemon=True).start()
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", 47555))
+PROF = "/var/lib/vmdroid/active.json"
+def sunshine_up():
+    for i in range(40):
+        try:
+            c = socket.create_connection(("127.0.0.1", 47989), timeout=0.5); c.close(); return True
+        except Exception: time.sleep(0.25)
+    return False
+def activate(parts, addr):
+    # ACTIVE <device-id> <width> <height> <dpi>
+    try:
+        dev = {"id": parts[1], "w": int(parts[2]), "h": int(parts[3]), "dpi": int(parts[4])}
+    except Exception:
+        return
+    try: old = json.load(open(PROF)).get("id")
+    except Exception: old = None
+    os.makedirs(os.path.dirname(PROF), exist_ok=True); json.dump(dev, open(PROF, "w"))
+    if old and old != dev["id"]:
+        subprocess.run(["systemctl", "restart", "sunshine-android"])   # hand-off: end the other device's stream
+        time.sleep(1.5); sunshine_up()
+    s.sendto(b"READY " + (b"handoff" if old and old != dev["id"] else b"same"), addr)
+while True:
+    data, addr = s.recvfrom(256)
+    t = data.decode(errors="ignore").strip()
+    print(t, flush=True)
+    if t.upper().startswith("ACTIVE "):
+        threading.Thread(target=activate, args=(t.split(), addr), daemon=True).start(); continue
+    if t.upper().startswith("LAUNCH ") and re.fullmatch(r"[\w.]+", t[7:].strip()):
+        launch(t[7:].strip())
+    elif t.upper() in KEYS:
+        if t.upper() == "HOME" and not full_ui():
+            subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=adb, args=("input keyevent " + KEYS[t.upper()],), daemon=True).start()

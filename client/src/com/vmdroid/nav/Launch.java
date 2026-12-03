@@ -1,0 +1,60 @@
+package com.vmdroid.nav;
+
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.widget.Toast;
+import org.json.JSONObject;
+
+/** Home-screen icon target: tell the server which device this is, open the app there, jump into the stream. */
+public class Launch extends Activity {
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        final String pkg = getIntent().getStringExtra("pkg");
+        final SharedPreferences p = Cfg.p(this);
+        final String host = Cfg.host(this);
+        if (host.isEmpty() || Cfg.artemisPkg(this) == null) {
+            startActivity(new Intent(this, Main.class)); finish(); return;
+        }
+        new Thread(() -> {
+            int[] s = Cfg.screen(this);
+            String r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2], 8000);
+            if (pkg != null && !pkg.isEmpty()) Cfg.udp(host, "LAUNCH " + pkg); else Cfg.udp(host, "HOME");
+            // refresh stream identity (host uuid / app id) in the background
+            String si = Cfg.getStr("http://" + host + ":" + Cfg.HTTP_PORT + "/stream-info", 2000);
+            if (si != null) try {
+                JSONObject o = new JSONObject(si);
+                p.edit().putString("uuid", o.optString("uuid", p.getString("uuid", "")))
+                        .putString("hostname", o.optString("hostname", p.getString("hostname", "")))
+                        .putString("appid", o.optString("appid", p.getString("appid", "")))
+                        .putString("appname", o.optString("appname", "Android")).apply();
+            } catch (Exception ignored) {}
+            final boolean handoff = r != null && r.contains("handoff");
+            runOnUiThread(() -> {
+                if (handoff) Toast.makeText(this, "Taking over from your other device…", Toast.LENGTH_SHORT).show();
+                openStream();
+            });
+        }).start();
+    }
+
+    void openStream() {
+        SharedPreferences p = Cfg.p(this);
+        String ml = Cfg.artemisPkg(this);
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setComponent(new ComponentName(ml, "com.limelight.ShortcutTrampoline"));
+        i.putExtra("Name", p.getString("hostname", "Android-Server"));
+        i.putExtra("UUID", p.getString("uuid", ""));
+        i.putExtra("AppId", p.getString("appid", ""));
+        i.putExtra("AppName", p.getString("appname", "Android"));
+        i.putExtra("HDR", false);
+        i.putExtra("AppUUID", "");
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try { startActivity(i); } catch (Exception e) {
+            Toast.makeText(this, "Artemis not ready: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        finish();
+        overridePendingTransition(0, 0);
+    }
+}

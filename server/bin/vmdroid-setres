@@ -1,0 +1,28 @@
+#!/bin/bash
+# vmdroid-setres: size the virtual display + Android density for the connecting client.
+# Called by Sunshine (global_prep_cmd) with SUNSHINE_CLIENT_WIDTH/HEIGHT, or manually:
+#   vmdroid-setres W H [DENSITY]
+. /etc/vmdroid.env
+export XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+W=${1:-$SUNSHINE_CLIENT_WIDTH}; H=${2:-$SUNSHINE_CLIENT_HEIGHT}
+{ [ -z "$W" ] || [ -z "$H" ]; } && exit 0
+PROF=/var/lib/vmdroid/active.json
+read -r PW PH DPI < <(python3 -c "
+import json
+try: p=json.load(open('$PROF')); print(p['w'],p['h'],p['dpi'])
+except Exception: print(0,0,0)")
+if [ -n "$3" ]; then DENS=$3
+elif [ "$DPI" -gt 0 ]; then
+  # keep the device's own dp size: density scales with stream / physical size
+  DENS=$(python3 -c "print(round($DPI*min($W,$H)/min($PW,$PH)))")
+else
+  # unknown device: ~768dp short side for tablets, ~411dp for phones
+  DENS=$(python3 -c "s=min($W,$H); print(round(s*160/(768 if s/max($W,$H)>0.62 else 411)))")
+fi
+if [ "$VD_BACKEND" = "drm" ]; then OUT=$VD_OUTPUT; else OUT=HEADLESS-1; fi
+SOCK=$(ls -t /run/user/0/sway-ipc.*.sock 2>/dev/null | head -1)
+swaymsg -s "$SOCK" -- output "$OUT" mode --custom "${W}x${H}@60Hz" >/dev/null
+ADB=/opt/android-sdk/platform-tools/adb; [ -x "$ADB" ] || ADB=adb
+T=$(waydroid status | awk '/IP address/{print $3}'):5555
+$ADB connect "$T" >/dev/null 2>&1; $ADB -s "$T" shell wm density "$DENS" >/dev/null 2>&1
+echo "$(date -Is) setres ${W}x${H} density=$DENS (device ${PW}x${PH}@${DPI})" >> /var/log/vmdroid.log

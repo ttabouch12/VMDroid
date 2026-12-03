@@ -57,6 +57,7 @@ public class Launch extends Activity {
     }
 
     void openStream() {
+        if (Cfg.merged()) Preset.forApp(this, getIntent().getStringExtra("pkg")).writeDirect(this);   // per-app quality
         SharedPreferences p = Cfg.p(this);
         String ml = Cfg.artemisPkg(this);
         Intent i = new Intent(Intent.ACTION_VIEW);

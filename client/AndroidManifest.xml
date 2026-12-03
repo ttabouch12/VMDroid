@@ -18,41 +18,41 @@
     <package android:name="com.limelight"/>
   </queries>
   <application android:label="VMDroid" android:icon="@android:drawable/ic_menu_compass" android:usesCleartextTraffic="true">
-    <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize">
+    <activity android:name="com.vmdroid.nav.Main" android:exported="true" android:windowSoftInputMode="adjustResize">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
-    <activity android:name=".Launch" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"
+    <activity android:name="com.vmdroid.nav.Launch" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"
         android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="">
       <intent-filter>
         <action android:name="com.vmdroid.nav.LAUNCH"/>
         <category android:name="android.intent.category.DEFAULT"/>
       </intent-filter>
     </activity>
-    <receiver android:name=".InstallReceiver" android:exported="false"/>
-    <activity android:name=".AppSync$AddIcon" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true"/>
-    <receiver android:name=".ServerWidget" android:exported="true" android:label="VMDroid server">
+    <receiver android:name="com.vmdroid.nav.InstallReceiver" android:exported="false"/>
+    <activity android:name="com.vmdroid.nav.AppSync$AddIcon" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true"/>
+    <receiver android:name="com.vmdroid.nav.ServerWidget" android:exported="true" android:label="VMDroid server">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
       </intent-filter>
-      <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/vmd_widget_info"/>
     </receiver>
-    <receiver android:name=".PairAction" android:exported="false"/>
-    <receiver android:name=".BootReceiver" android:exported="true">
+    <receiver android:name="com.vmdroid.nav.PairAction" android:exported="false"/>
+    <receiver android:name="com.vmdroid.nav.BootReceiver" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED"/>
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
       </intent-filter>
     </receiver>
-    <service android:name=".LinkService" android:exported="false" android:foregroundServiceType="connectedDevice|microphone"/>
-    <service android:name=".KeyService" android:exported="true" android:label="VMDroid keys and exit button"
+    <service android:name="com.vmdroid.nav.LinkService" android:exported="false" android:foregroundServiceType="connectedDevice|microphone"/>
+    <service android:name="com.vmdroid.nav.KeyService" android:exported="true" android:label="VMDroid keys and exit button"
         android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
       <intent-filter>
         <action android:name="android.accessibilityservice.AccessibilityService"/>
       </intent-filter>
-      <meta-data android:name="android.accessibilityservice" android:resource="@xml/a11y"/>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/vmd_a11y"/>
     </service>
   </application>
 </manifest>

@@ -153,7 +153,18 @@ final class Cfg {
         } catch (Exception e) { return null; }
     }
 
+    /** True when VMDroid is built into the Artemis fork (one app): the streaming client is this very package. */
+    static Boolean merged;
+    static boolean merged() {
+        if (merged == null) { try { Class.forName("com.limelight.Game"); merged = true; } catch (Throwable t) { merged = false; } }
+        return merged;
+    }
+    static boolean isStreamPkg(Context c, String p) {
+        return p != null && (p.startsWith("com.limelight") || (merged() && p.equals(c.getPackageName())));
+    }
+
     static String artemisPkg(Context c) {
+        if (merged()) return c.getPackageName();
         for (String pk : new String[]{"com.limelight.noir", "com.limelight"}) {
             try { c.getPackageManager().getPackageInfo(pk, 0); return pk; } catch (Exception ignored) {}
         }

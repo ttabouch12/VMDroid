@@ -22,6 +22,12 @@ os.makedirs(DEVDIR, exist_ok=True)
 
 def log(*a): print(*a, flush=True)
 
+def tailscale_ip():
+    try:
+        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=3).stdout.strip()
+        return out if re.fullmatch(r"100\.\d+\.\d+\.\d+", out) else ""
+    except Exception: return ""
+
 def host_mac():
     """MAC of the Proxmox host's network port (for Wake-on-LAN), written by the installer."""
     try:
@@ -214,7 +220,7 @@ def handle(link, m):
         elif p.pop("grandfather", False):
             p["token"] = secrets.token_hex(16); link.trusted = True; link.send({"t": "token", "token": p["token"]})
         save_profile(p)
-        link.send({"t": "cfg", "features": p["features"], "active": active_id() == link.id, "trusted": link.trusted, "wol_mac": host_mac(),
+        link.send({"t": "cfg", "features": p["features"], "active": active_id() == link.id, "trusted": link.trusted, "wol_mac": host_mac(), "ts_ip": tailscale_ip(),
                    "need_login": not os.path.exists(LOGIN)})
         if link.trusted:
             for r in pairs.values():

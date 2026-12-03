@@ -192,6 +192,8 @@ public class LinkService extends Service {
             case "cfg":
                 features = m.optJSONObject("features") != null ? m.getJSONObject("features") : new JSONObject();
                 trusted = m.optBoolean("trusted");
+                if (m.optString("ts_ip").startsWith("100.") && Cfg.remoteHost(this).isEmpty())
+                    Cfg.p(this).edit().putString("host_remote", m.optString("ts_ip")).apply();   // away-from-home address, learned once
                 if (m.optString("wol_mac").length() == 17) Cfg.p(this).edit().putString("wol_mac", m.optString("wol_mac")).apply();
                 // hand the Sunshine login to the server once, so new devices can pair without typing it
                 String u = Cfg.p(this).getString("user", ""), pw = Cfg.p(this).getString("pass", "");

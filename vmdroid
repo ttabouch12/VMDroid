@@ -23,6 +23,7 @@ case "${1:-help}" in
   android-shell) adbt shell ;;
   password)  [ $# -ge 3 ] || { echo "usage: vmdroid password USER PASS"; exit 1; }; $C sunshine --creds "$2" "$3" && $C systemctl restart sunshine-android \
                && $C bash -c 'mkdir -p /etc/vmdroid; umask 077; python3 -c "import json,sys; json.dump({\"user\": sys.argv[1], \"pass\": sys.argv[2]}, open(\"/etc/vmdroid/sunshine-login.json\", \"w\"))" "$0" "$1"' "$2" "$3" ;;
+  build-one) $C bash -c 'cd /opt/vmdroid && KS=/root/vmdroid.keystore bash fork/build-fork.sh' ;;
   update)
     D=${2:-$(pwd)}; [ -f "$D/server/ct-setup.sh" ] || { echo "usage: vmdroid update [path-to-vmdroid-repo]"; exit 1; }
     tar -C "$D" -czf /tmp/vmdroid-src.tgz server client && pct push "$CTID" /tmp/vmdroid-src.tgz /tmp/vmdroid-src.tgz

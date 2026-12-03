@@ -26,6 +26,25 @@ final class Preset {
         return w + "x" + h;
     }
 
+    /** One-app build only: write the stream settings straight into the client's own preferences (instant). */
+    void writeDirect(Context c) {
+        int[] sc = Cfg.screen(c);
+        boolean phone = Math.max(sc[0], sc[1]) / (float) Math.min(sc[0], sc[1]) > 1.5f;
+        String res = resolution(c);
+        android.preference.PreferenceManager.getDefaultSharedPreferences(c).edit()
+                .putString("list_resolution", res).putString("edit_diy_w_h", res)
+                .putString("list_fps", String.valueOf(fps)).putInt("seekbar_bitrate_kbps", mbps * 1000)
+                .putString("frame_pacing", "balanced").putBoolean("checkbox_reduce_refresh_rate", true)
+                .putBoolean("checkbox_auto_invert_video_resolution", false).putBoolean("checkbox_auto_orientation", phone)
+                .commit();
+    }
+
+    /** The preset a server app should stream with: its own if set, else this device's default. */
+    static Preset forApp(Context c, String pkg) {
+        String k = pkg == null || pkg.isEmpty() ? "" : Cfg.p(c).getString("preset_app_" + pkg, "");
+        return get(k.isEmpty() ? Cfg.p(c).getString("preset", suggested(c)) : k);
+    }
+
     /** Sensible default: older / big-screen-on-old-SoC devices get Smooth, the rest Native 60. */
     static String suggested(Context c) {
         android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();

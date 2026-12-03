@@ -101,6 +101,10 @@ public class Main extends Activity {
             sw.setOnCheckedChangeListener((x, on) -> { if (x.isPressed()) { LinkService.setFeature(f[0], on); if (on && f[0].equals("notifications")) askPerms(); if (on && f[0].equals("mic")) askPerms(); } });
             featureBox.addView(sw); featureBox.addView(label(f[2], 13, dim));
         }
+        if (Cfg.merged()) {
+            Button pa = secondary("Quality per app (e.g. YouTube on Sharp)"); pa.setOnClickListener(v -> perAppQuality());
+            c2.addView(pa, lp(-1, -2, 0, dp(6), 0, 0));
+        }
         Button ap = secondary("Add more server apps to the home screen"); ap.setOnClickListener(v -> chooseApps()); c3.addView(ap, lp(-1, -2, 0, dp(14), 0, 0));
         Button sp = secondary("Check connection speed"); sp.setOnClickListener(v -> speedTest()); c3.addView(sp, lp(-1, -2, 0, dp(6), 0, 0));
 
@@ -151,7 +155,7 @@ public class Main extends Activity {
     boolean done(int st) {
         switch (st) {
             case S_SERVER: return !Cfg.host(this).isEmpty() && !Cfg.p(this).getString("uuid", "").isEmpty();
-            case S_ARTEMIS: return Cfg.artemisPkg(this) != null;
+            case S_ARTEMIS: return Cfg.artemisPkg(this) != null;      // always true in the one-app build
             case S_ACCESS: return KeyService.instance != null;
             case S_PAIR: return Cfg.p(this).getBoolean("paired", false);
             case S_QUALITY: return !Cfg.p(this).getString("preset", "").isEmpty();
@@ -246,6 +250,31 @@ public class Main extends Activity {
                     else toast("Install Artemis and turn on Accessibility first");
                 })
                 .setNegativeButton("Cancel", null).show();
+    }
+
+    void perAppQuality() {
+        final String hst = Cfg.live(this);
+        new Thread(() -> {
+            String body = Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/apps", 5000);
+            if (body == null) { say("Server not reachable"); return; }
+            try {
+                JSONArray a = new JSONArray(body);
+                String[] names = new String[a.length()], pkgs = new String[a.length()];
+                for (int i = 0; i < a.length(); i++) {
+                    pkgs[i] = a.getJSONObject(i).getString("pkg");
+                    String k = Cfg.p(this).getString("preset_app_" + pkgs[i], "");
+                    names[i] = a.getJSONObject(i).getString("name") + (k.isEmpty() ? "" : "  ·  " + Preset.get(k).name);
+                }
+                h.post(() -> new AlertDialog.Builder(this).setTitle("Pick an app").setItems(names, (d, w) -> {
+                    String[] opts = new String[Preset.ALL.length + 1]; opts[0] = "Same as this device";
+                    for (int i = 0; i < Preset.ALL.length; i++) opts[i + 1] = Preset.ALL[i].name + " · " + Preset.ALL[i].fps + " fps, " + Preset.ALL[i].mbps + " Mbit/s";
+                    new AlertDialog.Builder(this).setTitle(names[w].split("  ·  ")[0]).setItems(opts, (d2, o) -> {
+                        Cfg.p(this).edit().putString("preset_app_" + pkgs[w], o == 0 ? "" : Preset.ALL[o - 1].key).apply();
+                        toast("Saved");
+                    }).show();
+                }).show());
+            } catch (Exception e) { say("Bad app list"); }
+        }).start();
     }
 
     void linkStatus() {

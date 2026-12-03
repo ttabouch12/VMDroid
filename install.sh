@@ -129,7 +129,7 @@ pct status "$CTID" | grep -q running || pct start "$CTID"
 for i in $(seq 1 60); do pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 2; done
 
 say "6/7 Install VMDroid inside the container (takes a while the first time)"
-tar -C "$HERE" -czf /tmp/vmdroid-src.tgz server client hub
+tar -C "$HERE" -czf /tmp/vmdroid-src.tgz server client hub fork
 pct push "$CTID" /tmp/vmdroid-src.tgz /tmp/vmdroid-src.tgz
 pct exec "$CTID" -- bash -c "mkdir -p /opt/vmdroid && tar -C /opt/vmdroid -xzf /tmp/vmdroid-src.tgz"
 cat > /tmp/vmdroid.env <<EOF

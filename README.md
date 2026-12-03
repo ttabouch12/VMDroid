@@ -226,6 +226,16 @@ The installer enables Wake-on-LAN on the host's network port. If the server does
 packet and waits for it; the widget and Advanced › Wake also send one. It only works on the same network (or through
 a device on it); a container cannot be woken this way, only the Proxmox host.
 
+### One app (beta): VMDroid with Artemis built in
+
+`fork/` turns Artemis into "VMDroid": the streaming client and the companion in a single app (`com.vmdroid.stream`).
+Quality presets are then written straight into the client's settings (instant, no tapping through screens), each
+server app can have its own preset (for example YouTube on **Sharp**, everything else on **Smooth**), and there is
+nothing else to install. Build it on the server with `vmdroid build-one` (downloads the Android NDK once, about
+3 GB, then about 3 minutes per build) and install `vmdroid-one-arm64-v8a.apk` from
+`http://SERVER:47556/apk/vmdroid-one-arm64-v8a.apk`. The merged app is GPL-3.0 like Artemis; `fork/apply.py`
+shows every change made to Artemis' files (each marked `VMDROID-HOOK`).
+
 ## Manage the server
 
 ```
@@ -269,8 +279,7 @@ not possible on this GPU. The full research behind this is in [docs/research.md]
 
 ## Roadmap
 
-- One app: a thin GPL-3.0 fork of Artemis with VMDroid built in, so presets become per-app settings and new
-  devices need a single install (proof build in progress, see docs/research.md)
+- One app as the default install (the build works; it needs end-to-end testing on more devices first)
 - Device camera and other sensors in the server's Android
 - Rotation that follows the device (experimental switch in the Hub)
 - Interactive installer menus (like Pi-hole's) for Android version, disk, RAM and CPU
@@ -289,6 +298,8 @@ server/systemd/         services
 server/config/          Sway / Sunshine templates, Waydroid properties, libinput quirk
 client/                 companion app source (built with the plain SDK tools, no Gradle)
 hub/                    VMDroid Hub, the control app inside the server's Android
+fork/                   builds the one-app version (Artemis + VMDroid), GPL-3.0
+docs/research.md        research behind the fork, encoder settings and features
 ```
 
 ## Credits

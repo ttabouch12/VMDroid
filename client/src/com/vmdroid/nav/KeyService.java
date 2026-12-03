@@ -58,6 +58,13 @@ public class KeyService extends AccessibilityService {
 
     /** True when a Moonlight/Artemis stream window is the focused app window (ignores overlays such as the a11y button). */
     boolean isStreaming() { return streaming(); }
+
+    /** View ids are "<package>:id/x"; inside the merged app they may still carry Artemis' "com.limelight" resource package. */
+    static List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root, String pkg, String name) {
+        List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId(pkg + ":id/" + name);
+        if (l.isEmpty() && !pkg.equals("com.limelight")) l = root.findAccessibilityNodeInfosByViewId("com.limelight:id/" + name);
+        return l;
+    }
     boolean wasStreaming = false;
 
     /** A stream window just appeared (new launch or resume): tell the server which device is now in front. */
@@ -78,11 +85,11 @@ public class KeyService extends AccessibilityService {
                 AccessibilityNodeInfo r = w.getRoot();
                 if (r == null || r.getPackageName() == null) continue;
                 String p = r.getPackageName().toString();
-                if (!p.startsWith("com.limelight")) return false;
-                if (!r.findAccessibilityNodeInfosByViewId(p + ":id/surfaceView").isEmpty()) return true;
+                if (!Cfg.isStreamPkg(this, p)) return false;
+                if (!byId(r, p, "surfaceView").isEmpty()) return true;
             }
         } catch (Exception ignored) {}
-        return fgPkg.startsWith("com.limelight") && fgClass.endsWith(".Game");
+        return Cfg.isStreamPkg(this, fgPkg) && fgClass.endsWith(".Game");
     }
 
     @Override protected boolean onKeyEvent(KeyEvent ev) {
@@ -115,13 +122,13 @@ public class KeyService extends AccessibilityService {
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         if (e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.getPackageName() != null) {
             String p = e.getPackageName().toString(), c = e.getClassName() == null ? "" : e.getClassName().toString();
-            if (p.startsWith("com.limelight")) { if (c.startsWith("com.limelight")) { fgPkg = p; fgClass = c; } }
+            if (Cfg.isStreamPkg(this, p)) { if (c.startsWith("com.limelight")) { fgPkg = p; fgClass = c; } }
             else if (!p.equals("android") && !p.equals("com.android.systemui") && !p.equals(getPackageName())) { fgPkg = p; fgClass = c; }
             boolean st = streaming();
             if (st && !wasStreaming) onStreamFocus();
             wasStreaming = st;
         }
-        if (!pairing || e.getPackageName() == null || !e.getPackageName().toString().startsWith("com.limelight")) return;
+        if (!pairing || e.getPackageName() == null || !Cfg.isStreamPkg(this, e.getPackageName().toString())) return;
         long now = System.currentTimeMillis();
         if (now - lastAction < 900) return;
         AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -139,7 +146,7 @@ public class KeyService extends AccessibilityService {
             return;
         }
         // b) app list shown -> paired, done
-        if (!root.findAccessibilityNodeInfosByViewId(pkg + ":id/appListText").isEmpty()) {
+        if (!byId(root, pkg, "appListText").isEmpty()) {
             pairing = false; pairStatus = "Paired ✓"; toast("VMDroid: paired with your server");
             Cfg.p(this).edit().putBoolean("paired", true).apply();
             performGlobalAction(GLOBAL_ACTION_BACK);
@@ -159,7 +166,7 @@ public class KeyService extends AccessibilityService {
             if (clickText(root, "OK") || clickText(root, "Add") || clickText(root, "ADD")) { lastAction = now; return; }
         }
         // d) computer grid: tap our server (locked -> Artemis starts pairing and shows the PIN)
-        List<AccessibilityNodeInfo> tiles = root.findAccessibilityNodeInfosByViewId(pkg + ":id/grid_text");
+        List<AccessibilityNodeInfo> tiles = byId(root, pkg, "grid_text");
         String hostname = Cfg.p(this).getString("hostname", "Android-Server");
         for (AccessibilityNodeInfo t : tiles) {
             CharSequence tx = t.getText();
@@ -169,7 +176,7 @@ public class KeyService extends AccessibilityService {
             }
         }
         // e) server not listed yet -> open "add PC manually"
-        List<AccessibilityNodeInfo> add = root.findAccessibilityNodeInfosByViewId(pkg + ":id/manuallyAddPc");
+        List<AccessibilityNodeInfo> add = byId(root, pkg, "manuallyAddPc");
         if (!add.isEmpty() && add.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) { lastAction = now; pairStatus = "Opening 'add computer'…"; }
     }
 
@@ -216,6 +223,11 @@ public class KeyService extends AccessibilityService {
     }
 
     static boolean startApply(Preset p) {
+        if (Cfg.merged() && instance != null) {                   // one-app build: no need to drive the settings screen
+            p.writeDirect(instance); Cfg.p(instance).edit().putString("preset", p.key).apply();
+            applyStatus = "✓ " + p.name + " applied (" + p.resolution(instance) + ", " + p.fps + " fps, " + p.mbps + " Mbit/s)";
+            return true;
+        }
         KeyService k = instance;
         String ml = k == null ? null : Cfg.artemisPkg(k);
         if (k == null || ml == null) return false;
@@ -241,7 +253,7 @@ public class KeyService extends AccessibilityService {
         if (p == null) return;
         if (System.currentTimeMillis() - aStepAt > 15000) { applyFail("Stuck at step " + (aStep + 1)); return; }
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null || root.getPackageName() == null || !root.getPackageName().toString().startsWith("com.limelight")) {
+        if (root == null || root.getPackageName() == null || !Cfg.isStreamPkg(this, root.getPackageName().toString())) {
             h.postDelayed(applyTick, 400); return;
         }
         String pkg = root.getPackageName().toString();
@@ -252,7 +264,7 @@ public class KeyService extends AccessibilityService {
             switch (aStep) {
                 case 0: // open settings
                     if (!root.findAccessibilityNodeInfosByText("Video Settings").isEmpty()) { applyNext("Video settings…"); break; }
-                    List<AccessibilityNodeInfo> b = root.findAccessibilityNodeInfosByViewId(pkg + ":id/settingsButton");
+                    List<AccessibilityNodeInfo> b = byId(root, pkg, "settingsButton");
                     if (!b.isEmpty()) b.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK);
                     break;
                 case 1: // expand "Advanced" under Video Settings
@@ -337,6 +349,7 @@ public class KeyService extends AccessibilityService {
     static AccessibilityNodeInfo dialogTitle(AccessibilityNodeInfo root) {
         for (String id : new String[]{":id/alertTitle"}) {
             List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId(root.getPackageName() + id);
+            if (l.isEmpty()) l = root.findAccessibilityNodeInfosByViewId("com.limelight" + id);
             if (l.isEmpty()) l = root.findAccessibilityNodeInfosByViewId("android" + id);
             if (!l.isEmpty()) return l.get(0);
         }

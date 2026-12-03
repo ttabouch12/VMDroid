@@ -5,4 +5,4 @@
   android:canRequestFilterKeyEvents="true"
   android:canRetrieveWindowContent="true"
   android:notificationTimeout="100"
-  android:description="@string/desc"/>
+  android:description="@string/vmd_desc"/>

@@ -79,7 +79,10 @@ def on_focus(dev_id):
     """A device's stream window became visible (fresh launch or resume)."""
     p = profile(dev_id)
     lr = jload(f"{STATE}/last_req.json", {})
-    if lr and time.time() - lr.get("ts", 0) < 90 and active_id() != dev_id:
+    # A launch nobody announced (Artemis opened directly) belongs to the device whose stream shows up next.
+    # A launch right after another device's ACTIVE is that device's and must not be claimed.
+    announced = 0 <= lr.get("ts", 0) - jload(f"{STATE}/active_ts.json", {}).get("ts", 0) < 30
+    if lr and time.time() - lr.get("ts", 0) < 90 and active_id() != dev_id and not announced:
         p["last_w"], p["last_h"] = lr["w"], lr["h"]; save_profile(p)    # that launch was really this device's
     apply_profile(dev_id)
     push_battery(dev_id)
@@ -372,7 +375,7 @@ def activate(parts, addr):
     try: dev = {"id": safe_id(parts[1]), "w": int(parts[2]), "h": int(parts[3]), "dpi": int(parts[4])}
     except Exception: return
     old = active_id()
-    json.dump(dev, open(PROF, "w"))
+    json.dump(dev, open(PROF, "w")); json.dump({"ts": time.time()}, open(f"{STATE}/active_ts.json", "w"))
     p = profile(dev["id"]); p.update({k: dev[k] for k in ("w", "h", "dpi")}); save_profile(p)
     if old and old != dev["id"]:
         subprocess.run(["systemctl", "restart", "sunshine-android"])   # hand-off: end the other device's stream

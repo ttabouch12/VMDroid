@@ -49,11 +49,13 @@ import java.util.concurrent.atomic.AtomicReference;
 public class Main extends Activity {
     final Handler h = new Handler(Looper.getMainLooper());
     final List<ShortcutInfo> pinQueue = new ArrayList<>();
-    int bg, card, fg, dim, accent, tileC;
+    int bg, card, fg, dim, accent, tileC; boolean dark;
     FrameLayout content; LinearLayout tabBar; TextView status; int tab = 0;
     EditText host, user, pass, remote;            // live in Settings › Advanced (also used by setup)
-    TextView stepsView, nextTitle, nextDesc, sLink, homeStatus, serverTiles; Button cont;
-    LinearLayout featureBox, appsGrid, vmBox; JSONObject vm;
+    TextView stepsView, nextTitle, nextDesc, sLink, homeStatus; Button cont;
+    LinearLayout featureBox, appsGrid, vmBox, healthBox; JSONObject vm; int appsMax;
+    View openChoice;                              // the expanded choice list in Settings › Server's Android
+    static String lastDiag;                       // last health report, shown at once when the Server tab opens
     static final String[] TABS = {"Home", "Apps", "Server", "Settings"};
     static final String[] TAB_ICONS = {"⌂", "▦", "▤", "⚙"};
 
@@ -71,7 +73,7 @@ public class Main extends Activity {
         if (getActionBar() != null) getActionBar().hide();
         // the keyboard only opens when a text box is tapped
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         bg = dark ? Color.BLACK : Color.rgb(246, 247, 251); card = dark ? Color.rgb(24, 25, 30) : Color.WHITE;
         fg = dark ? Color.rgb(236, 237, 242) : Color.rgb(20, 22, 28); dim = dark ? Color.rgb(150, 152, 165) : Color.rgb(100, 104, 118);
         tileC = dark ? Color.rgb(34, 36, 44) : Color.rgb(236, 240, 250);
@@ -125,7 +127,7 @@ public class Main extends Activity {
 
     void showTab(int k) {
         tab = k; Cfg.p(this).edit().putInt("tab", k).apply();
-        stepsView = null; homeStatus = null; sLink = null; appsGrid = null; serverTiles = null; vmBox = null;
+        stepsView = null; homeStatus = null; sLink = null; appsGrid = null; healthBox = null; vmBox = null; openChoice = null;
         tabBar.setVisibility(View.VISIBLE);
         for (int i = 0; i < tabBar.getChildCount(); i++) {
             LinearLayout t = (LinearLayout) tabBar.getChildAt(i);
@@ -143,6 +145,7 @@ public class Main extends Activity {
         LinearLayout wrap = new LinearLayout(this); wrap.setGravity(Gravity.CENTER_HORIZONTAL);
         wrap.addView(l, new LinearLayout.LayoutParams(Math.min(dp(720), getResources().getDisplayMetrics().widthPixels), -2));
         sv.addView(wrap); content.addView(sv);
+        sv.setAlpha(0f); sv.animate().alpha(1f).setDuration(160).start();     // soft cross-fade between tabs
         TextView t = label(title, 30, fg); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); l.addView(t);
         return l;
     }
@@ -254,7 +257,8 @@ public class Main extends Activity {
         l.addView(open, lp(-1, dp(56), 0, dp(20), 0, 0));
         LinearLayout c = cardBox(l, "Your apps");
         appsGrid = new LinearLayout(this); appsGrid.setOrientation(LinearLayout.VERTICAL); c.addView(appsGrid);
-        loadApps(appsGrid, 8);
+        appsMax = 8; loadApps(false);
+        TextView all = linkButton("See all apps  ›"); all.setOnClickListener(v -> showTab(1)); c.addView(all);
         LinearLayout q = cardBox(l, "Quick");
         row(q, secondary("Quality", v -> choosePreset()), secondary("Speed test", v -> speedTest()));
         row(q, secondary("Install app", v -> installMenu()), secondary("Wake server", v -> { new Thread(() -> Cfg.wake(this)).start(); toast("Wake signal sent"); }));
@@ -275,7 +279,8 @@ public class Main extends Activity {
         l.addView(inst, lp(-1, dp(52), 0, dp(16), 0, 0));
         LinearLayout c = cardBox(l, "On your server");
         appsGrid = new LinearLayout(this); appsGrid.setOrientation(LinearLayout.VERTICAL); c.addView(appsGrid);
-        loadApps(appsGrid, 999);
+        appsMax = 999; loadApps(false);
+        TextView rf = linkButton("↻  Refresh list"); rf.setOnClickListener(v -> { say("Updating the app list…"); loadApps(true); }); c.addView(rf);
         LinearLayout c2 = cardBox(l, "Home-screen icons");
         c2.addView(secondary("Choose apps for this home screen", v -> chooseApps()));
         Switch auto = new Switch(this); auto.setText("Offer an icon when a new app is installed"); auto.setTextColor(fg); auto.setTextSize(15);
@@ -284,39 +289,62 @@ public class Main extends Activity {
         c2.addView(auto, lp(-1, -2, 0, dp(10), 0, 0));
     }
 
-    /** Server apps as an icon grid (4 per row). */
-    void loadApps(LinearLayout grid, int max) {
-        final String hst = Cfg.live(this);
+    /**
+     * Server apps as an icon grid (4 per row). The list comes from UiAppCache (memory, then disk) so tab switches are
+     * instant; it is refreshed in the background only when older than a few minutes, or when force is set.
+     */
+    void loadApps(boolean force) {
+        final LinearLayout grid = appsGrid; if (grid == null) return;
+        List<String[]> cached = UiAppCache.get(this);
+        if (cached != null) renderApps(grid, cached, appsMax, false);
+        else { grid.removeAllViews(); grid.addView(label("Loading your apps…", 14, dim)); }
+        if ((!force && cached != null && !UiAppCache.stale()) || UiAppCache.refreshing) return;
+        UiAppCache.refreshing = true;
         new Thread(() -> {
-            String js = Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/apps", 5000);
-            if (js == null) { h.post(() -> { grid.removeAllViews(); grid.addView(label("Server not reachable right now.", 14, dim)); }); return; }
-            try {
-                JSONArray a = new JSONArray(js);
-                List<String[]> apps = new ArrayList<>();
-                for (int i = 0; i < a.length() && apps.size() < max; i++) apps.add(new String[]{a.getJSONObject(i).getString("pkg"), a.getJSONObject(i).getString("name")});
-                List<Bitmap> icons = new ArrayList<>();
-                for (String[] ap : apps) { Bitmap bm = Cfg.cachedIcon(this, ap[0]); if (bm == null) bm = Cfg.fetchIcon(this, ap[0]); icons.add(bm); }
+            int r = UiAppCache.refresh(getApplicationContext());
+            h.post(() -> {
+                UiAppCache.refreshing = false;
+                if (force) say(r == UiAppCache.FAILED ? "✗ Server not reachable right now" : "✓ App list is up to date");
+                if (appsGrid == null) return;                 // tab changed meanwhile: the next visit shows the new list
+                if (r == UiAppCache.CHANGED) renderApps(appsGrid, UiAppCache.apps, appsMax, true);
+                else if (r == UiAppCache.FAILED && UiAppCache.apps == null) { appsGrid.removeAllViews(); appsGrid.addView(label("Server not reachable right now.", 14, dim)); }
+            });
+        }).start();
+    }
+
+    void renderApps(LinearLayout grid, List<String[]> all, int max, boolean animate) {
+        grid.removeAllViews();
+        LinearLayout row = null; List<String> missing = new ArrayList<>(); int n = Math.min(max, all.size());
+        for (int i = 0; i < n; i++) {
+            if (i % 4 == 0) { row = new LinearLayout(this); grid.addView(row); }
+            final String[] ap = all.get(i);
+            LinearLayout cell = new LinearLayout(this); cell.setOrientation(LinearLayout.VERTICAL); cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setPadding(0, dp(10), 0, dp(6)); cell.setBackground(UiKit.ripple(Color.TRANSPARENT, dp(16), UiKit.rippleColor(this)));
+            ImageView iv = new ImageView(this); iv.setTag("icon:" + ap[0]);
+            Bitmap bm = UiAppCache.memIcon(ap[0]);
+            if (bm != null) iv.setImageBitmap(bm); else { iv.setImageResource(android.R.drawable.sym_def_app_icon); iv.setAlpha(0.35f); missing.add(ap[0]); }
+            cell.addView(iv, new LinearLayout.LayoutParams(dp(52), dp(52)));
+            TextView nm = label(ap[1], 12, fg); nm.setGravity(Gravity.CENTER); nm.setMaxLines(1); nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            nm.setPadding(dp(2), dp(6), dp(2), 0); cell.addView(nm);
+            cell.setOnClickListener(v -> startActivity(new Intent("com.vmdroid.nav.LAUNCH").setClass(this, Launch.class).putExtra("pkg", ap[0]).putExtra("name", ap[1])));
+            cell.setOnLongClickListener(v -> { appMenu(ap[0], ap[1]); return true; });
+            row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+            if (animate) UiKit.fadeIn(cell, i);
+        }
+        if (row != null) for (int k = row.getChildCount(); k < 4; k++) row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        if (n == 0) grid.addView(label("No apps yet.", 14, dim));
+        if (missing.isEmpty()) return;
+        // icons not in memory yet: disk cache first, the server only for ones never fetched
+        new Thread(() -> {
+            for (String pkg : missing) {
+                Bitmap b = UiAppCache.loadIcon(getApplicationContext(), pkg);
                 h.post(() -> {
-                    grid.removeAllViews();
-                    LinearLayout row = null;
-                    for (int i = 0; i < apps.size(); i++) {
-                        if (i % 4 == 0) { row = new LinearLayout(this); grid.addView(row); }
-                        final String[] ap = apps.get(i);
-                        LinearLayout cell = new LinearLayout(this); cell.setOrientation(LinearLayout.VERTICAL); cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                        cell.setPadding(0, dp(10), 0, dp(6));
-                        ImageView iv = new ImageView(this);
-                        if (icons.get(i) != null) iv.setImageBitmap(icons.get(i)); else iv.setImageResource(android.R.drawable.sym_def_app_icon);
-                        cell.addView(iv, new LinearLayout.LayoutParams(dp(52), dp(52)));
-                        TextView n = label(ap[1], 12, fg); n.setGravity(Gravity.CENTER); n.setMaxLines(1); n.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                        n.setPadding(dp(2), dp(6), dp(2), 0); cell.addView(n);
-                        cell.setOnClickListener(v -> startActivity(new Intent("com.vmdroid.nav.LAUNCH").setClass(this, Launch.class).putExtra("pkg", ap[0])));
-                        cell.setOnLongClickListener(v -> { appMenu(ap[0], ap[1]); return true; });
-                        row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
-                    }
-                    if (row != null) for (int k = row.getChildCount(); k < 4; k++) row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-                    if (apps.isEmpty()) grid.addView(label("No apps yet.", 14, dim));
+                    View v = grid.findViewWithTag("icon:" + pkg);
+                    if (!(v instanceof ImageView)) return;
+                    if (b != null) ((ImageView) v).setImageBitmap(b);
+                    v.animate().alpha(1f).setDuration(200).start();
                 });
-            } catch (Exception e) { h.post(() -> say("✗ " + e)); }
+            }
         }).start();
     }
 
@@ -379,10 +407,12 @@ public class Main extends Activity {
 
     // ------------------------------------------------------------------ Server
     void buildServer(LinearLayout l) {
-        serverTiles = label("Checking…", 13, fg); serverTiles.setTypeface(Typeface.MONOSPACE);
-        LinearLayout c = cardBox(l, "Health"); c.addView(serverTiles);
-        admin("diag", t -> serverTiles.setText(t));
-        row(c, secondary("Refresh", v -> admin("diag", t -> serverTiles.setText(t))), secondary("Logs", v -> admin("logs", t -> showText("Logs", t))));
+        LinearLayout c = cardBox(l, "Health");
+        healthBox = new LinearLayout(this); healthBox.setOrientation(LinearLayout.VERTICAL); c.addView(healthBox);
+        if (lastDiag != null) UiServer.health(this, healthBox, lastDiag, false);
+        else { healthBox.addView(label("Checking…", 14, dim)); }
+        loadHealth();
+        row(c, secondary("Refresh", v -> loadHealth()), secondary("Logs", v -> UiServer.logs(this)));
         LinearLayout r = cardBox(l, "Restart");
         row(r, secondary("Streaming", v -> confirmAdmin("restart_stream", "Restart the streaming service? Open streams stop.")),
                 secondary("Android", v -> confirmAdmin("restart_android", "Restart the server's Android? Takes about a minute.")));
@@ -408,7 +438,16 @@ public class Main extends Activity {
         t.addView(cmd); t.addView(secondary("Run", v -> run.run()));
         t.addView(out, lp(-1, -2, 0, dp(8), 0, 0));
         LinearLayout w = cardBox(l, "Web");
-        w.addView(secondary("Sunshine settings page", v -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + Cfg.live(this) + ":47990")))));
+        w.addView(secondary("Sunshine settings page", v -> UiWeb.openSunshine(this)));
+    }
+
+    void loadHealth() {
+        final LinearLayout box = healthBox; if (box == null) return;
+        if (box.getChildCount() > 1) box.animate().alpha(0.5f).setDuration(150).start();   // old report stays visible, dimmed
+        admin("diag", t -> {
+            if (!t.startsWith("✗")) lastDiag = t;
+            if (healthBox == box) UiServer.health(this, box, t, true);
+        });
     }
 
     // ------------------------------------------------------------------ Settings
@@ -453,43 +492,112 @@ public class Main extends Activity {
     void loadVmSettings() {
         admin("settings_get", null, r -> {
             vm = r.optJSONObject("settings");
-            if (vmBox == null || vm == null) return;
-            vmBox.removeAllViews();
-            vmSwitch("android.dark", "Dark mode", "The server's Android in dark theme");
-            vmSwitch("android.stay_awake", "Stay awake", "The server's screen never turns off");
-            vmChoice("android.font_scale", "Text size", new String[]{"Small", "Normal", "Large", "Larger"}, new Object[]{0.85, 1.0, 1.15, 1.3});
-            vmChoice("android.animations", "Animations", new String[]{"Off (fastest)", "Fast", "Normal"}, new Object[]{0.0, 0.5, 1.0});
+            if (vmBox == null) return;
+            vmBox.removeAllViews(); openChoice = null;
+            if (vm == null) { vmBox.addView(label("Server not reachable right now: " + r.optString("error"), 13, dim)); return; }
+            LinearLayout g = vmGroup("Display");
+            vmSwitch(g, "android.dark", "Dark mode", "The server's Android in dark theme");
+            vmChoice(g, "android.font_scale", "Text size", new String[]{"Small", "Normal", "Large", "Larger"}, new Object[]{0.85, 1.0, 1.15, 1.3});
+            vmChoice(g, "android.animations", "Animations", new String[]{"Off (fastest)", "Fast", "Normal"}, new Object[]{0.0, 0.5, 1.0});
+            vmSwitch(g, "android.stay_awake", "Stay awake", "The server's screen never turns off");
+            g = vmGroup("Sound");
             int max = vm.optInt("android.media_volume_max", 15);
-            vmChoice("android.media_volume", "Media volume", new String[]{"25 %", "50 %", "75 %", "100 %"}, new Object[]{max / 4, max / 2, max * 3 / 4, max});
-            vmChoice("stream.codec", "Video codec", new String[]{"HEVC (sharper)", "H.264 (older devices)"}, new Object[]{"hevc", "h264"});
-            vmChoice("stream.fec", "Error correction", new String[]{"Low 10 % (more picture)", "Normal 20 %", "High 35 % (bad Wi-Fi)"}, new Object[]{10, 20, 35});
-            vmChoice("server.nav", "Navigation bar", new String[]{"Automatic", "Always buttons", "Never"}, new Object[]{"auto", "buttons", "none"});
-            vmSwitch("server.session_reset", "Fresh start per device", "End a stream's session when it closes, so each device gets its own size");
-            vmSwitch("server.require_approval", "Ask before new devices pair", "Off: devices on your network or Tailscale pair by themselves");
-            vmBox.addView(label("Codec and error-correction changes apply when no one is streaming.", 12, dim));
+            vmChoice(g, "android.media_volume", "Media volume", new String[]{"25 %", "50 %", "75 %", "100 %"}, new Object[]{max / 4, max / 2, max * 3 / 4, max});
+            g = vmGroup("Streaming");
+            vmChoice(g, "stream.codec", "Video codec", new String[]{"HEVC (sharper)", "H.264 (older devices)"}, new Object[]{"hevc", "h264"});
+            vmChoice(g, "stream.fec", "Error correction", new String[]{"Low 10 % (more picture)", "Normal 20 %", "High 35 % (bad Wi-Fi)"}, new Object[]{10, 20, 35});
+            TextView note = label("Codec and error-correction changes apply when no one is streaming.", 12, dim); note.setPadding(dp(6), dp(6), dp(6), 0);
+            vmBox.addView(note);
+            g = vmGroup("Server");
+            vmChoice(g, "server.nav", "Navigation bar", new String[]{"Automatic", "Always buttons", "Never"}, new Object[]{"auto", "buttons", "none"});
+            vmSwitch(g, "server.session_reset", "Fresh start per device", "End a stream's session when it closes, so each device gets its own size");
+            vmSwitch(g, "server.require_approval", "Ask before new devices pair", "Off: devices on your network or Tailscale pair by themselves");
+            UiKit.fadeInChildren(vmBox);
         });
     }
-    void vmSwitch(String key, String title, String desc) {
-        Switch sw = new Switch(this); sw.setText(title); sw.setTextColor(fg); sw.setTextSize(16); sw.setPadding(0, dp(12), 0, 0);
-        sw.setChecked(vm.optBoolean(key));
-        sw.setOnCheckedChangeListener((x, on) -> { if (x.isPressed()) setVm(key, on); });
-        vmBox.addView(sw); vmBox.addView(label(desc, 12, dim));
+
+    /** A titled, rounded group of setting rows. */
+    LinearLayout vmGroup(String title) {
+        TextView t = label(title.toUpperCase(), 11, dim); t.setLetterSpacing(0.08f); t.setPadding(dp(6), vmBox.getChildCount() == 0 ? dp(2) : dp(18), 0, dp(6));
+        vmBox.addView(t);
+        LinearLayout g = new LinearLayout(this); g.setOrientation(LinearLayout.VERTICAL); g.setBackground(UiKit.rounded(tileC, dp(16)));
+        vmBox.addView(g, new LinearLayout.LayoutParams(-1, -2));
+        return g;
     }
-    void vmChoice(String key, String title, String[] names, Object[] values) {
+    /** One tappable row: title, a sub line, and a widget on the right. Ripple shows the tap. */
+    LinearLayout vmRow(LinearLayout g, String title, TextView sub, View right) {
+        if (g.getChildCount() > 0) g.addView(UiServer.divider(this));
+        LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL); r.setPadding(dp(16), dp(12), dp(12), dp(12));
+        r.setMinimumHeight(dp(60)); r.setBackground(UiKit.ripple(Color.TRANSPARENT, dp(16), UiKit.rippleColor(this))); r.setClickable(true);
+        LinearLayout tx = new LinearLayout(this); tx.setOrientation(LinearLayout.VERTICAL);
+        tx.addView(label(title, 16, fg)); tx.addView(sub);
+        r.addView(tx, new LinearLayout.LayoutParams(0, -2, 1));
+        r.addView(right);
+        g.addView(r, new LinearLayout.LayoutParams(-1, -2));
+        return r;
+    }
+    void vmSwitch(LinearLayout g, String key, String title, String desc) {
+        Switch sw = new Switch(this); sw.setChecked(vm.optBoolean(key)); sw.setPadding(dp(12), 0, 0, 0);
+        TextView sub = label(desc, 13, dim); sub.setPadding(0, dp(2), 0, 0);
+        LinearLayout r = vmRow(g, title, sub, sw);
+        // the whole row toggles; onClick (not onCheckedChanged) so only real taps reach the server
+        sw.setOnClickListener(v -> setVm(key, sw.isChecked(), () -> sw.setChecked(!sw.isChecked())));
+        r.setOnClickListener(v -> { sw.setChecked(!sw.isChecked()); setVm(key, sw.isChecked(), () -> sw.setChecked(!sw.isChecked())); });
+    }
+    void vmChoice(LinearLayout g, String key, String title, String[] names, Object[] values) {
         int sel = -1; Object curV = vm.opt(key);
         for (int i = 0; i < values.length; i++) if (curV != null && String.valueOf(values[i]).equals(String.valueOf(curV))) sel = i;
         if (sel < 0 && curV instanceof Number) {        // nearest for numeric settings
             double best = Double.MAX_VALUE; for (int i = 0; i < values.length; i++) { double dd = Math.abs(((Number) values[i]).doubleValue() - ((Number) curV).doubleValue()); if (dd < best) { best = dd; sel = i; } }
         }
-        final int s0 = sel;
-        TextView t = label(title + (sel >= 0 ? "  ·  " + names[sel] : ""), 16, fg); t.setPadding(0, dp(14), 0, dp(2));
-        t.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(names, s0, (d, w) -> {
-            d.dismiss(); setVm(key, values[w]); t.setText(title + "  ·  " + names[w]);
-        }).show());
-        vmBox.addView(t);
+        final int[] cur = {sel};
+        TextView value = label(sel >= 0 ? names[sel] : "Not set", 14, accent); value.setPadding(0, dp(2), 0, 0);
+        TextView chev = label("›", 24, dim); chev.setPadding(dp(12), 0, dp(6), 0);
+        LinearLayout r = vmRow(g, title, value, chev);
+        // inline choices under the row, opened with a short expand animation
+        LinearLayout opts = new LinearLayout(this); opts.setOrientation(LinearLayout.VERTICAL); opts.setVisibility(View.GONE); opts.setPadding(0, 0, 0, dp(6));
+        List<TextView> marks = new ArrayList<>();
+        for (int i = 0; i < names.length; i++) {
+            final int k = i;
+            LinearLayout o = new LinearLayout(this); o.setGravity(Gravity.CENTER_VERTICAL); o.setPadding(dp(28), dp(10), dp(16), dp(10));
+            o.setBackground(UiKit.ripple(Color.TRANSPARENT, dp(12), UiKit.rippleColor(this))); o.setClickable(true);
+            TextView mk = label(i == sel ? "◉" : "○", 18, i == sel ? accent : dim); mk.setPadding(0, 0, dp(14), 0); marks.add(mk); o.addView(mk);
+            o.addView(label(names[i], 15, fg), new LinearLayout.LayoutParams(0, -2, 1));
+            o.setOnClickListener(v -> {
+                final int before = cur[0];
+                cur[0] = k; markChoice(marks, k); value.setText(names[k]);
+                h.postDelayed(() -> toggleChoice(opts, chev), 160);
+                if (k != before) setVm(key, values[k], () -> { cur[0] = before; markChoice(marks, before); value.setText(before >= 0 ? names[before] : "Not set"); });
+            });
+            opts.addView(o);
+        }
+        g.addView(opts, new LinearLayout.LayoutParams(-1, -2));
+        chev.setTag(opts);
+        r.setOnClickListener(v -> toggleChoice(opts, chev));
     }
-    void setVm(String key, Object value) {
-        try { admin("settings_set", new JSONObject().put("key", key).put("value", value), r -> say(r.optBoolean("ok") ? "✓ Saved" : "✗ " + r.optString("error"))); } catch (Exception ignored) {}
+    void markChoice(List<TextView> marks, int k) {
+        for (int i = 0; i < marks.size(); i++) { marks.get(i).setText(i == k ? "◉" : "○"); marks.get(i).setTextColor(i == k ? accent : dim); }
+    }
+    /** Open one choice list at a time; the chevron turns to show the state. */
+    void toggleChoice(View opts, TextView chev) {
+        boolean open = opts.getVisibility() == View.VISIBLE;
+        if (!open && openChoice != null && openChoice != opts && openChoice.getVisibility() == View.VISIBLE) {
+            UiKit.collapse(openChoice);
+            Object c = openChoice.getTag(); if (c instanceof View) ((View) c).animate().rotation(0).setDuration(180).start();
+        }
+        chev.animate().rotation(open ? 0 : 90).setDuration(180).start();
+        if (open) { UiKit.collapse(opts); if (openChoice == opts) openChoice = null; }
+        else { UiKit.expand(opts); opts.setTag(chev); openChoice = opts; }
+    }
+    void setVm(String key, Object value) { setVm(key, value, null); }
+    /** Change a server setting; onFail puts the row back as it was. */
+    void setVm(String key, Object value, Runnable onFail) {
+        try {
+            admin("settings_set", new JSONObject().put("key", key).put("value", value), r -> {
+                say(r.optBoolean("ok") ? "✓ Saved" : "✗ " + r.optString("error"));
+                if (!r.optBoolean("ok") && onFail != null) onFail.run();
+            });
+        } catch (Exception ignored) {}
     }
 
     // ------------------------------------------------------------------ server calls
@@ -651,6 +759,7 @@ public class Main extends Activity {
         new Thread(() -> {
             String js = Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/apps", 8000);
             if (js == null) { say("✗ Could not load apps"); return; }
+            UiAppCache.store(getApplicationContext(), js);
             try {
                 JSONArray a = new JSONArray(js);
                 Set<String> have = new HashSet<>();
@@ -703,34 +812,7 @@ public class Main extends Activity {
         return b;
     }
 
-    void speedTest() {
-        save();
-        final String hst = Cfg.live(this);
-        say("Testing connection to " + hst + "…");
-        new Thread(() -> {
-            long best = Long.MAX_VALUE, sum = 0; int ok = 0;
-            for (int i = 0; i < 10; i++) {
-                long t0 = android.os.SystemClock.elapsedRealtimeNanos();
-                if (Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/ping", 2000) != null) {
-                    long d = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1000000; best = Math.min(best, d); sum += d; ok++;
-                }
-            }
-            if (ok == 0) { say("✗ Server not reachable at " + hst); return; }
-            long t0 = android.os.SystemClock.elapsedRealtimeNanos();
-            byte[] b = Cfg.get("http://" + hst + ":" + Cfg.HTTP_PORT + "/speed?mb=40", 3000);
-            double sec = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1e9;
-            String mbps = b == null ? "failed" : Math.round(b.length * 8 / sec / 1e6) + " Mbit/s";
-            String wifi = "";
-            try {
-                android.net.wifi.WifiInfo wi = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
-                if (wi != null && wi.getNetworkId() != -1) wifi = "\nWi-Fi: " + (wi.getFrequency() > 4900 ? "5 GHz" : "2.4 GHz") + ", signal " + wi.getRssi() + " dBm, link " + wi.getLinkSpeed() + " Mbit/s";
-            } catch (Exception ignored) {}
-            long avg = sum / ok;
-            say("Latency " + avg + " ms (best " + best + ") · Download " + mbps + wifi
-                    + "\n" + (avg > 25 ? "High latency: use 5 GHz Wi-Fi, closer to the router." : "Latency is good.")
-                    + (b != null && b.length * 8 / sec / 1e6 < 40 ? " Keep Artemis bitrate under " + Math.max(10, Math.round(b.length * 8 / sec / 1e6 * 0.7)) + " Mbit/s." : ""));
-        }).start();
-    }
+    void speedTest() { UiSpeed.show(this); }
 
     void askPerms() {
         java.util.List<String> want = new java.util.ArrayList<>();
@@ -761,6 +843,7 @@ public class Main extends Activity {
         new Thread(() -> {
             String body = Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/apps", 5000);
             if (body == null) { say("Server not reachable"); return; }
+            UiAppCache.store(getApplicationContext(), body);
             try {
                 JSONArray a = new JSONArray(body);
                 String[] names = new String[a.length()], pkgs = new String[a.length()];
@@ -801,6 +884,13 @@ public class Main extends Activity {
         Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextColor(accent); b.setTextSize(15);
         GradientDrawable g = new GradientDrawable(); g.setColor(Color.TRANSPARENT); g.setStroke(dp(1), Color.argb(90, 92, 140, 255)); g.setCornerRadius(dp(22));
         b.setBackground(g); b.setStateListAnimator(null); return b;
+    }
+    /** Quiet text button (e.g. "See all apps ›") with ripple feedback. */
+    TextView linkButton(String s) {
+        TextView t = label(s, 14, accent); t.setGravity(Gravity.CENTER); t.setPadding(dp(12), dp(12), dp(12), dp(10));
+        t.setBackground(UiKit.ripple(Color.TRANSPARENT, dp(18), UiKit.rippleColor(this))); t.setClickable(true);
+        t.setLayoutParams(lp(-1, -2, 0, dp(6), 0, 0));
+        return t;
     }
     Button secondary(String s, View.OnClickListener c) { Button b = secondary(s); b.setOnClickListener(c); return b; }
     EditText edit(String hint, String val, int type) {

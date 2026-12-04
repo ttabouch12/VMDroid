@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # VMDroid server daemon.
-#   UDP  47555  keys and launches: "BACK" / "HOME" / "RECENTS" | "LAUNCH <pkg>" | "ACTIVE <id> <w> <h> <dpi>"
+#   UDP  47555  keys and launches: "BACK" / "HOME" / "RECENTS" | "LAUNCH <pkg> [normal|incognito|separate] [pin]" | "ACTIVE <id> <w> <h> <dpi>"
 #   HTTP 47556  /apps  /icon/<pkg>  /stream-info  /apk/<name>  /ping  /speed?mb=N        (devices)
 #               /state  POST /set  POST /notif  POST /notif_rm                           (VMDroid Hub app)
 #   TCP  47557  device link, one JSON object per line, both ways:
@@ -46,10 +46,10 @@ def target():
         _target[0] = (m.group(1) if m else "192.168.240.112") + ":5555"
         subprocess.run([ADB, "connect", _target[0]], capture_output=True, timeout=10)
     return _target[0]
-def adb(cmd):
+def adb(cmd, timeout=10):
     for attempt in range(2):
         try:
-            r = subprocess.run([ADB, "-s", target(), "shell", cmd], capture_output=True, text=True, timeout=10)
+            r = subprocess.run([ADB, "-s", target(), "shell", cmd], capture_output=True, text=True, timeout=timeout)
             if r.returncode == 0 and "error" not in r.stderr.lower(): return r.stdout
         except Exception: pass
         _target[0] = None
@@ -369,8 +369,9 @@ def session_watch():
             pending = [0]
             def closer(token):
                 time.sleep(8)
-                if pending[0] == token and not streaming_now() and settings().get("session_reset", True):
-                    end_session(); applied_reset()
+                if pending[0] != token or streaming_now(): return
+                instances_end("stream ended")               # incognito data goes and app-only ends with the stream
+                if settings().get("session_reset", True): end_session(); applied_reset()
             for line in p.stdout:
                 if "CLIENT DISCONNECTED" in line:
                     pending[0] += 1; bg(closer, pending[0])
@@ -619,10 +620,93 @@ def full_ui():
             if tree: return '"app_id": "Waydroid"' in tree
         except Exception: pass
     return True
-def launch(pkg):
+def launch(pkg, mode="normal", pin=False):
     if not full_ui():
         subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1.5)
-    adb(f"am start -n $(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {pkg} | tail -1)")
+    with _ilock:
+        instances_end("new launch")              # one launch at a time: the previous incognito app and pin end here
+        uid = 0
+        if mode in ("incognito", "separate"):
+            uid = instance_user(mode)
+            if uid is None: log("instance", mode, "unavailable: normal launch of", pkg); uid = 0
+            elif not instance_prepare(uid, pkg, mode): log("instance", mode, "could not get", pkg); uid = 0
+        u = f"--user {uid} " if uid else ""
+        adb(f"am start {u}-n $(cmd package resolve-activity --brief {u}-c android.intent.category.LAUNCHER {pkg} | tail -1)")
+        if pin: instance_pin(uid, pkg)
+        log("launch", pkg, mode if uid else "normal", "pinned" if inst["pinned"] else "")
+
+# ---------------------------------------------------------------- app instances (incognito / separate) as Android profiles of user 0
+# Profiles show their activities on user 0's own screen, so nothing ever switches the Android user: the Google account,
+# Hub app, clipboard and notifications of user 0 stay as they are. Android 13 allows one profile of each type per parent:
+#   separate  = managed profile "VMDroid separate", kept (own data, own Google account if the person adds one)
+#   incognito = clone profile "VMDroid incognito", created for one launch and removed when that app's session ends
+# App-only = screen pinning (am task lock), so Home/Recents cannot leave the app; it ends with the session.
+INST_NAMES = {"separate": "VMDroid separate", "incognito": "VMDroid incognito"}
+INST_TYPE = {"separate": "--managed", "incognito": "--user-type android.os.usertype.profile.CLONE"}
+INST_GMS = ("com.google.android.gms", "com.google.android.gsf")     # most apps need Play services; Play Store only where accounts live
+inst = {"incognito": None, "pinned": False}; _ilock = threading.RLock()
+
+def android_users():
+    """[(id, name)] from `pm list users`, e.g. 'UserInfo{12:VMDroid incognito:1000} running'."""
+    return [(int(m.group(1)), m.group(2)) for m in re.finditer(r"UserInfo\{(\d+):([^:}]*):", adb("pm list users"))]
+
+def instance_user(mode):
+    """The profile for this mode: the kept one for 'separate', a fresh one for 'incognito'. None if Android refuses."""
+    name = INST_NAMES[mode]
+    have = [i for i, n in android_users() if n == name and i != 0]
+    if mode == "separate" and have: uid = have[0]
+    else:
+        for i in have: adb(f"pm remove-user {i}", 30)          # a leftover incognito profile (crash, power cut)
+        m = re.search(r"created user id (\d+)", adb(f"pm create-user --profileOf 0 {INST_TYPE[mode]} '{name}'", 30))
+        if not m: return None
+        uid = int(m.group(1)); log("created", name, "as user", uid)
+        adb(f"settings put --user {uid} secure user_setup_complete 1")   # some apps wait for a finished setup wizard
+    if mode == "incognito": inst["incognito"] = uid
+    adb(f"am start-user -w {uid}", 30)                              # profiles stay stopped after an Android restart
+    return uid
+
+def instance_prepare(uid, pkg, mode):
+    """Make the app (and Play services) exist in the profile: install-existing shares user 0's APK, no download."""
+    extra = INST_GMS + (("com.android.vending",) if mode == "separate" else ())
+    owned = set(re.findall(r"package:(\S+)", adb("pm list packages --user 0")))
+    for p in [x for x in extra if x in owned] + [pkg]:
+        adb(f"pm install-existing --user {uid} {p}", 30)
+    return f"package:{pkg}" in adb(f"pm list packages --user {uid} {pkg}").split()
+
+def top_task():
+    """(user, package, task id) of the activity in front, or None."""
+    m = re.search(r"topResumedActivity=ActivityRecord\{\S+ u(\d+) ([\w.]+)/\S+ t(\d+)", adb("dumpsys activity activities"))
+    return (int(m.group(1)), m.group(2), int(m.group(3))) if m else None
+
+def instance_pin(uid, pkg):
+    for _ in range(16):                                  # the app takes a moment to come to the front
+        t = top_task()
+        if t and t[0] == uid and t[1] == pkg:
+            adb(f"am task lock {t[2]}"); inst["pinned"] = "PINNED" in adb("dumpsys activity activities | grep mLockTaskModeState"); return
+        time.sleep(0.5)
+    log("pin: app", pkg, "never came to the front")
+
+def instances_end(why):
+    """End the app-only pin and delete the incognito profile (with all its data). Safe to call any time."""
+    with _ilock:
+        if inst["pinned"]: adb("am task lock stop"); inst["pinned"] = False; log("pin ended:", why)
+        uid = inst["incognito"]
+        if uid is not None:
+            inst["incognito"] = None
+            adb(f"pm remove-user {uid}", 30); log("incognito user", uid, "removed:", why)
+
+def instances_startup():
+    """After a crash or a power cut: Android back on user 0, no pin, no incognito profile left over."""
+    for _ in range(60):
+        if adb("echo ok").strip() == "ok": break
+        time.sleep(5)
+    else: return
+    with _ilock:
+        if adb("am get-current-user").strip() not in ("", "0"): adb("am switch-user 0", 30); log("switched Android back to user 0")
+        if re.search(r"mLockTaskModeState=(PINNED|LOCKED)", adb("dumpsys activity activities | grep mLockTaskModeState")):
+            adb("am task lock stop"); log("ended a leftover pin")
+        for i, n in android_users():
+            if i != 0 and n in (INST_NAMES["incognito"], "vmd-test"): adb(f"pm remove-user {i}", 30); log("removed leftover user", i, n)
 def apps():
     out = subprocess.run(["waydroid", "app", "list"], capture_output=True, text=True, env=ENV).stdout
     res, name = [], None
@@ -726,13 +810,14 @@ def activate(parts, addr):
     json.dump(dev, open(PROF, "w")); json.dump({"ts": time.time()}, open(f"{STATE}/active_ts.json", "w"))
     p = profile(dev["id"]); p.update({k: dev[k] for k in ("w", "h", "dpi")}); save_profile(p)
     if old and old != dev["id"]:
+        instances_end("hand-off")                                     # another device must not get this one's incognito app
         subprocess.run(["systemctl", "restart", "sunshine-android"])   # hand-off: end the other device's stream
         time.sleep(1.5); sunshine_up()
     s.sendto(b"READY " + (b"handoff" if old and old != dev["id"] else b"resized" if resized else b"same"), addr)
     apply_nav(dev["id"])
     push_battery(dev["id"])
 
-for fn in (link_server, vib_watch, clip_watch, mic_watch, app_watch, session_watch): bg(fn)
+for fn in (link_server, vib_watch, clip_watch, mic_watch, app_watch, session_watch, instances_startup): bg(fn)
 bg(lambda: ThreadingHTTPServer(("0.0.0.0", 47556), H).serve_forever())
 while True:
     data, addr = s.recvfrom(256)
@@ -740,8 +825,14 @@ while True:
     log(t)
     if t.upper().startswith("ACTIVE "): bg(activate, t.split(), addr); continue
     if t.upper().startswith("FOCUS "): bg(on_focus, safe_id(t[6:].strip())); continue
-    if t.upper().startswith("LAUNCH ") and re.fullmatch(r"[\w.]+", t[7:].strip()): bg(launch, t[7:].strip())
+    if t.upper().startswith("LAUNCH "):
+        a = t.split()
+        if len(a) >= 2 and re.fullmatch(r"[\w.]+", a[1]):
+            mode = next((x.lower() for x in a[2:] if x.lower() in ("normal", "incognito", "separate")), "normal")
+            bg(launch, a[1], mode, "pin" in (x.lower() for x in a[2:]))
     elif t.upper() in KEYS:
+        if t.upper() == "HOME" and inst["incognito"] is not None and not inst["pinned"]:
+            bg(instances_end, "home")                           # leaving an incognito app is quitting it
         if t.upper() == "HOME" and not full_ui():
             subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         bg(adb, "input keyevent " + KEYS[t.upper()])

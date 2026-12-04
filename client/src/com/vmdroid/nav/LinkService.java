@@ -19,6 +19,8 @@ import android.graphics.BitmapFactory;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
@@ -92,6 +94,9 @@ public class LinkService extends Service {
         linkThread = new Thread(this::linkLoop, "vm-link"); linkThread.start();
         if (Cfg.merged()) ((android.app.Application) getApplicationContext()).registerActivityLifecycleCallbacks(new StreamOrientation(this));
         new Thread(this::pingLoop, "vm-ping").start();
+        new Thread(this::homeProbeLoop, "vm-homeprobe").start();
+        try { getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(netCb); }
+        catch (Exception e) { Log.w(TAG, "net callback: " + e); }
     }
 
     @Override public int onStartCommand(Intent i, int f, int id) {
@@ -123,6 +128,8 @@ public class LinkService extends Service {
         running = false; inst = null; connected = false;
         try { unregisterReceiver(battRx); } catch (Exception ignored) {}
         if (orient != null) orient.disable();
+        try { getSystemService(ConnectivityManager.class).unregisterNetworkCallback(netCb); } catch (Exception ignored) {}
+        kick();
         stopMic(); closeSock();
         super.onDestroy();
     }
@@ -165,7 +172,61 @@ public class LinkService extends Service {
                 } catch (Exception e) { Log.i(TAG, host + ": " + e.getMessage()); }
                 connected = false; closeSock(); stopMic(); updateStatus();
             }
-            SystemClock.sleep(backoff); backoff = Math.min(backoff * 2, 15000);
+            synchronized (wake) {                                  // wait, unless a network change asks to retry now
+                if (!kicked) try { wake.wait(backoff); } catch (InterruptedException ignored) {}
+                if (kicked) backoff = 500;
+                kicked = false;
+            }
+            backoff = Math.min(backoff * 2, 15000);
+        }
+    }
+
+    // ------------------------------------------------------------------ LAN / Tailscale switching
+    final Object wake = new Object();
+    boolean kicked = false;                                // guarded by wake
+    /** Make linkLoop skip its back-off wait and try the addresses (home first) right away. */
+    void kick() { synchronized (wake) { kicked = true; wake.notifyAll(); } }
+
+    /** Drop the current link and reconnect at once (home address first). */
+    void reconnect(String why) {
+        Log.i(TAG, "reconnect: " + why);
+        kick(); closeSock();
+    }
+
+    /** While connected over the remote (Tailscale) address, check now and then whether home is reachable again. */
+    void homeProbeLoop() {
+        while (running) {
+            SystemClock.sleep(20000);
+            String home = Cfg.host(this), remote = Cfg.remoteHost(this), live = liveHost;
+            if (!connected || home.isEmpty() || remote.isEmpty() || home.equals(remote) || !remote.equals(live)) continue;
+            if (homeAnswers(home)) reconnect("home address " + home + " answers again");
+        }
+    }
+
+    static boolean homeAnswers(String home) {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL("http://" + home + ":" + Cfg.HTTP_PORT + "/ping").openConnection();
+            c.setConnectTimeout(1000); c.setReadTimeout(1000); c.setUseCaches(false);
+            if (c.getResponseCode() != 200) return false;
+            byte[] b = new byte[16]; int n = c.getInputStream().read(b);
+            return n > 0 && new String(b, 0, n, "UTF-8").trim().startsWith("pong");   // not some other box on a foreign LAN
+        } catch (Exception e) { return false; }
+        finally { if (c != null) c.disconnect(); }
+    }
+
+    /** Default network changed (Wi-Fi <-> mobile, joined home Wi-Fi…): the old socket is dead or the wrong route, reconnect. */
+    volatile Network curNet;
+    final NetCb netCb = new NetCb(this);
+    static final class NetCb extends ConnectivityManager.NetworkCallback {
+        final LinkService s; NetCb(LinkService s) { this.s = s; }
+        @Override public void onAvailable(Network n) {
+            Network old = s.curNet; s.curNet = n;
+            if (old == null) { if (!connected) s.kick(); return; }          // first call = the network we started on
+            if (!old.equals(n)) s.reconnect("network changed");
+        }
+        @Override public void onLost(Network n) {
+            if (n.equals(s.curNet)) { s.curNet = null; s.reconnect("network lost"); }
         }
     }
 

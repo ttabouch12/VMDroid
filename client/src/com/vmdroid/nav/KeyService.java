@@ -1,17 +1,23 @@
 package com.vmdroid.nav;
 
-import android.accessibilityservice.AccessibilityButtonController;
 import android.accessibilityservice.AccessibilityService;
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Intent;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -19,7 +25,7 @@ import java.util.regex.Pattern;
 
 /**
  * 1. While a stream is open: Back / Home / Recents go to the server (long-press = this device).
- * 2. Accessibility button: leave the stream (go to this device's home screen).
+ * 2. Own floating menu button, only while streaming: tap = the stream's menu, long-press = server Recents.
  * 3. One-shot pairing helper: drives Artemis' "add PC" + reads its PIN and sends it to Sunshine.
  */
 public class KeyService extends AccessibilityService {
@@ -35,40 +41,164 @@ public class KeyService extends AccessibilityService {
 
     @Override protected void onServiceConnected() {
         instance = this;
-        AccessibilityServiceInfo info = getServiceInfo();
-        if (Build.VERSION.SDK_INT >= 26) getAccessibilityButtonController().registerAccessibilityButtonCallback(new ExitButton(this));
-        showButton(false);
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
     }
 
-    /** The accessibility (menu) button is only shown while a stream is open. */
-    boolean buttonShown = true;
-    void showButton(boolean show) {
-        if (show == buttonShown) return;
-        AccessibilityServiceInfo info = getServiceInfo();
-        if (info == null) return;
-        if (show) info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON;
-        else info.flags &= ~AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON;
-        setServiceInfo(info); buttonShown = show;
-    }
+    @Override public boolean onUnbind(Intent i) { removeFab(); instance = null; return super.onUnbind(i); }
+    @Override public void onDestroy() { removeFab(); if (instance == this) instance = null; super.onDestroy(); }
 
-    static final class ExitButton extends AccessibilityButtonController.AccessibilityButtonCallback {
-        final KeyService s;
-        ExitButton(KeyService s) { this.s = s; }
-        @Override public void onClicked(AccessibilityButtonController c) { s.exitStream(); }
-    }
-
-    @Override public boolean onUnbind(Intent i) { instance = null; return super.onUnbind(i); }
-
-    /** Accessibility button: while streaming, open Artemis' own menu (disconnect, keyboard, stats…); otherwise go home. */
+    /** Menu button: while streaming, open the streaming app's own menu (disconnect, keyboard, stats…); otherwise go home. */
     void exitStream() {
         Gestures.allowLocalBackUntil = android.os.SystemClock.uptimeMillis() + 800;   // let this Back reach Artemis (its menu)
         performGlobalAction(streaming() ? GLOBAL_ACTION_BACK : GLOBAL_ACTION_HOME);
     }
 
+    // ---------------------------------------------------------------- own floating menu button (only while streaming)
+    // The system accessibility button can't be hidden by apps on Android 12+, so VMDroid draws its own button in an
+    // accessibility overlay window (no "draw over apps" permission needed). It exists only while a stream is in front.
+    WindowManager wm;
+    View fab; WindowManager.LayoutParams fabLp;
+    boolean fabWanted = false;
+    static final int FAB_DP = 44;
+
+    void showFab(boolean show) {
+        fabWanted = show;
+        if (show) {
+            if (fab == null) addFab();
+            if (fab == null) return;
+            fab.animate().cancel();
+            fab.setOnTouchListener(new FabTouch(this));                // (it was dropped if the button was fading out)
+            fab.animate().alpha(1f).setDuration(220).start();
+            h.removeCallbacks(fabCheck); h.postDelayed(fabCheck, 1500);
+        } else {
+            h.removeCallbacks(fabCheck);
+            if (fab == null) return;
+            fab.animate().cancel();
+            fab.setOnTouchListener(null);                               // a fading button must not catch touches
+            fab.animate().alpha(0f).setDuration(220).withEndAction(() -> { if (!fabWanted) removeFab(); }).start();
+        }
+    }
+
+    void addFab() {
+        if (wm == null) return;
+        float d = getResources().getDisplayMetrics().density;
+        int size = Math.round(FAB_DP * d);
+        TextView v = new TextView(this);
+        v.setText("\u22EE"); v.setTextColor(0xFFFFFFFF); v.setTextSize(22); v.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL); bg.setColor(0x88000000); bg.setStroke(Math.round(1.5f * d), 0x88FFFFFF);
+        v.setBackground(bg); v.setAlpha(0f);
+        v.setContentDescription("VMDroid menu");
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(size, size,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        fab = v; fabLp = lp;
+        placeFab();
+        try { wm.addView(v, lp); } catch (Exception e) { Log.w(TAG, "fab: " + e); fab = null; fabLp = null; }
+    }
+
+    void removeFab() {
+        h.removeCallbacks(fabCheck);
+        View v = fab; fab = null; fabLp = null;
+        if (v == null || wm == null) return;
+        v.animate().cancel();
+        try { wm.removeViewImmediate(v); } catch (Exception ignored) {}
+    }
+
+    int[] screenSize() {
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(m);
+        return new int[]{m.widthPixels, m.heightPixels};
+    }
+
+    /** Position = which edge + height as a fraction of the screen, so it survives rotation. */
+    void placeFab() {
+        if (fabLp == null) return;
+        int[] sc = screenSize();
+        boolean right = Cfg.p(this).getBoolean("fab_right", true);
+        float fy = Cfg.p(this).getFloat("fab_y", 0.35f);
+        fabLp.x = right ? sc[0] - fabLp.width : 0;
+        fabLp.y = Math.round(fy * Math.max(0, sc[1] - fabLp.height));
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        if (fab != null) { placeFab(); try { wm.updateViewLayout(fab, fabLp); } catch (Exception ignored) {} }
+    }
+
+    /** Long-press: the server's Recents (same as a short press on the Recents key while streaming). */
+    void fabLongPress() {
+        if (fab != null) fab.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        final String host = Cfg.live(this);
+        new Thread(() -> Cfg.udp(host, "RECENTS")).start();
+    }
+
+    /** Drag along the edge (snaps to the nearer side on release), tap = menu, long-press = server Recents. */
+    static final class FabTouch implements View.OnTouchListener {
+        final KeyService s;
+        float downX, downY; int startX, startY; boolean dragging, longDone;
+        final Runnable longPress;
+        FabTouch(KeyService s) { this.s = s; this.longPress = () -> { longDone = true; s.fabLongPress(); }; }
+        @Override public boolean onTouch(View v, MotionEvent e) {
+            WindowManager.LayoutParams lp = s.fabLp;
+            if (lp == null) return false;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getRawX(); downY = e.getRawY(); startX = lp.x; startY = lp.y; dragging = false; longDone = false;
+                    s.h.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                    v.animate().cancel(); v.setAlpha(1f);
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                    if (!dragging && !longDone && Math.hypot(dx, dy) > ViewConfiguration.get(s).getScaledTouchSlop()) {
+                        dragging = true; s.h.removeCallbacks(longPress);
+                    }
+                    if (dragging) {
+                        lp.x = startX + Math.round(dx); lp.y = startY + Math.round(dy);
+                        try { s.wm.updateViewLayout(v, lp); } catch (Exception ignored) {}
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    s.h.removeCallbacks(longPress);
+                    if (dragging) {
+                        int[] sc = s.screenSize();
+                        boolean right = lp.x + lp.width / 2 > sc[0] / 2;
+                        float fy = Math.max(0f, Math.min(1f, lp.y / (float) Math.max(1, sc[1] - lp.height)));
+                        Cfg.p(s).edit().putBoolean("fab_right", right).putFloat("fab_y", fy).apply();
+                        s.placeFab();
+                        try { s.wm.updateViewLayout(v, lp); } catch (Exception ignored) {}
+                    } else if (!longDone) s.exitStream();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    s.h.removeCallbacks(longPress);
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /** Safety net while the button is up: if no stream is in front any more (missed event), take it away. */
+    final Runnable fabCheck = new FabCheck(this);
+    static final class FabCheck implements Runnable {
+        final KeyService s; FabCheck(KeyService s) { this.s = s; }
+        public void run() { if (s.fab != null) { s.updateStreaming(); if (s.fabWanted) s.h.postDelayed(this, 1500); } }
+    }
+
+    /** Re-check whether a stream is in front; on a change tell the server and show/hide the menu button. */
+    void updateStreaming() {
+        boolean st = streaming();
+        if (st && !wasStreaming) onStreamFocus();
+        if (st != wasStreaming || st != fabWanted) showFab(st);
+        wasStreaming = st;
+    }
+
     // ---------------------------------------------------------------- streaming detection + keys
     static volatile String fgPkg = "", fgClass = "";
 
-    /** True when a Moonlight/Artemis stream window is the focused app window (ignores overlays such as the a11y button). */
+    /** True when a Moonlight/Artemis stream window is the focused app window (ignores overlays such as our menu button). */
     boolean isStreaming() { return streaming(); }
     String homePkg;
     String homePkg() { if (homePkg == null) homePkg = Gestures.homePackage(this); return homePkg; }
@@ -142,10 +272,7 @@ public class KeyService extends AccessibilityService {
             String p = e.getPackageName().toString(), c = e.getClassName() == null ? "" : e.getClassName().toString();
             if (Cfg.isStreamPkg(this, p)) { if (c.startsWith("com.limelight")) { fgPkg = p; fgClass = c; } }
             else if (!p.equals("android") && !p.equals("com.android.systemui") && !p.equals(getPackageName())) { fgPkg = p; fgClass = c; }
-            boolean st = streaming();
-            if (st && !wasStreaming) onStreamFocus();
-            if (st != wasStreaming) showButton(st);
-            wasStreaming = st;
+            updateStreaming();
         }
         if (e.getPackageName() == null || !Cfg.isStreamPkg(this, e.getPackageName().toString())) return;
         if (!pairing && applying == null) { notPairedCheck(); return; }

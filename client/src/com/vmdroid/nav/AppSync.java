@@ -30,7 +30,7 @@ final class AppSync {
 
     static ShortcutInfo shortcut(Context c, String host, String pkg, String label) {
         Bitmap bm = Cfg.fetchIcon(c, pkg);                    // also caches it for the launch splash
-        Intent it = new Intent("com.vmdroid.nav.LAUNCH").setClass(c, Launch.class).putExtra("pkg", pkg);
+        Intent it = new Intent("com.vmdroid.nav.LAUNCH").setClass(c, Launch.class).putExtra("pkg", pkg).putExtra("name", label);
         return new ShortcutInfo.Builder(c, "vm_" + pkg).setShortLabel(label).setLongLabel(label).setIntent(it)
                 .setIcon(bm != null ? Icon.createWithAdaptiveBitmap(Main.pad(bm)) : Icon.createWithResource(c, android.R.drawable.sym_def_app_icon))
                 .build();

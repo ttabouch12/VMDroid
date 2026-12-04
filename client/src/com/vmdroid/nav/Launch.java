@@ -10,6 +10,7 @@ import org.json.JSONObject;
 
 /** Home-screen icon target: tell the server which device this is, open the app there, jump into the stream. */
 public class Launch extends Activity {
+    String[] pick;
     android.widget.TextView sub;
 
     /** Android-style splash: the app's icon on black, scaling in, while the stream starts behind it. */
@@ -75,7 +76,7 @@ public class Launch extends Activity {
         if (host.isEmpty() || Cfg.artemisPkg(this) == null) {
             startActivity(new Intent(this, Main.class)); finish(); return;
         }
-        new Thread(() -> {
+        Runnable go = () -> new Thread(() -> {
             int[] s = Cfg.screen(this);
             // the stream size this launch will ask for, so the server can end a session that has a different size
             String want = (Cfg.merged() || !Cfg.p(this).getString("preset", "").isEmpty()) ? Preset.forApp(this, getIntent().getStringExtra("pkg")).resolution(this).replace("x", " ") : "";
@@ -88,7 +89,7 @@ public class Launch extends Activity {
                 Cfg.wake(this);
                 for (int i = 0; i < 12 && r == null; i++) r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2], 5000);
             }
-            if (pkg != null && !pkg.isEmpty()) Cfg.udp(host, "LAUNCH " + pkg); else Cfg.udp(host, "HOME");
+            if (pkg != null && !pkg.isEmpty()) Instances.launch(host, pkg, pick); else Cfg.udp(host, "HOME");
             // refresh stream identity (host uuid / app id) in the background
             String si = Cfg.getStr("http://" + host + ":" + Cfg.HTTP_PORT + "/stream-info", 2000);
             if (si != null) try {
@@ -104,6 +105,10 @@ public class Launch extends Activity {
                 openStream();
             });
         }).start();
+        // pick the instance (normal / incognito / separate, app-only) every time an app opens
+        if (pkg != null && !pkg.isEmpty())
+            Instances.choose(this, pkg, getIntent().getStringExtra("name"), r -> { if (r == null) finish(); else { pick = r; go.run(); } });
+        else go.run();
     }
 
     @Override public void onWindowFocusChanged(boolean f) {

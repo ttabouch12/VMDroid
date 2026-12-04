@@ -620,25 +620,47 @@ def full_ui():
             if tree: return '"app_id": "Waydroid"' in tree
         except Exception: pass
     return True
-def launch(pkg, mode="normal", pin=False, addr=None):
-    if mode in ("incognito", "separate"): pin = True      # an instance is always app-only: no way out to the full desktop
+def launch(pkg, mode="normal", pin=False, addr=None, add=False):
+    """Open pkg in an instance. A fresh launch (from the client's app list) starts a new session; add=True puts the app
+    into the running session next to the others, so the person can switch between them without the stream restarting."""
     if not full_ui():
         subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1.5)
     with _ilock:
-        instances_end("new launch")              # one launch at a time: the previous incognito app and pin end here
+        if not add: instances_end("new launch")
         uid = 0
         if mode in ("incognito", "separate"):
             uid = instance_user(mode)
             if uid is None: log("instance", mode, "unavailable: normal launch of", pkg); uid = 0
             elif not instance_prepare(uid, pkg, mode): log("instance", mode, "could not get", pkg); uid = 0
-        u = f"--user {uid} " if uid else ""
-        adb(f"am start {u}-n $(cmd package resolve-activity --brief {u}-c android.intent.category.LAUNCHER {pkg} | tail -1)")
-        if pin: instance_pin(uid, pkg)
-        else: wait_front(uid, pkg)
-        inst["app"] = (uid, pkg) if inst["pinned"] else None
-        log("launch", pkg, mode if uid else "normal", "pinned" if inst["pinned"] else "")
+        if uid == 0: mode = "normal"
+        key = (uid, pkg)
+        if key not in [(x["uid"], x["pkg"]) for x in sess["apps"]]:
+            sess["apps"].append({"uid": uid, "pkg": pkg, "mode": mode, "name": app_name(pkg)})
+        if mode != "normal" or pin: sess["locked"] = True       # an instance never shows the full Android desktop
+        bring_front(uid, pkg)
+        wait_front(uid, pkg)
+        log("launch", pkg, mode, "locked" if sess["locked"] else "", "add" if add else "")
     # the client opens the stream only after this, so the desktop never shows before the app
-    if addr: s.sendto(b"LAUNCHED " + (b"pinned" if inst["pinned"] else b"open"), addr)
+    if addr: s.sendto(b"LAUNCHED " + (b"locked" if sess["locked"] else b"open"), addr)
+
+def bring_front(uid, pkg):
+    """Start the app, or bring its existing task to the front: a running app resumes where it was, nothing reloads."""
+    u = f"--user {uid} " if uid else ""
+    adb(f"am start {u}-n $(cmd package resolve-activity --brief {u}-c android.intent.category.LAUNCHER {pkg} | tail -1)")
+    sess["front"] = (uid, pkg)
+
+def switch_to(uid, pkg):
+    with _ilock:
+        if (uid, pkg) not in [(x["uid"], x["pkg"]) for x in sess["apps"]]: return
+        bring_front(uid, pkg); log("switch", uid, pkg)
+
+def app_name(pkg):
+    try:
+        for a in apps_cache[0] or []:
+            if a["pkg"] == pkg: return a["name"]
+    except Exception: pass
+    return pkg.split(".")[-1].capitalize()
+apps_cache = [None]
 
 # ---------------------------------------------------------------- app instances (incognito / separate) as Android profiles of user 0
 # Profiles show their activities on user 0's own screen, so nothing ever switches the Android user: the Google account,
@@ -649,7 +671,8 @@ def launch(pkg, mode="normal", pin=False, addr=None):
 INST_NAMES = {"separate": "VMDroid separate", "incognito": "VMDroid incognito"}
 INST_TYPE = {"separate": "--managed", "incognito": "--user-type android.os.usertype.profile.CLONE"}
 INST_GMS = ("com.google.android.gms", "com.google.android.gsf")     # most apps need Play services; Play Store only where accounts live
-inst = {"incognito": None, "pinned": False, "app": None}; _ilock = threading.RLock()
+inst = {"incognito": None}; _ilock = threading.RLock()
+sess = {"apps": [], "front": None, "locked": False}   # the apps open in this stream session
 
 def android_users():
     """[(id, name)] from `pm list users`, e.g. 'UserInfo{12:VMDroid incognito:1000} running'."""
@@ -660,6 +683,7 @@ def instance_user(mode):
     name = INST_NAMES[mode]
     have = [i for i, n in android_users() if n == name and i != 0]
     if mode == "separate" and have: uid = have[0]
+    elif mode == "incognito" and inst["incognito"] in have: uid = inst["incognito"]   # more apps in the same incognito session
     else:
         for i in have: adb(f"pm remove-user {i}", 30)          # a leftover incognito profile (crash, power cut)
         m = re.search(r"created user id (\d+)", adb(f"pm create-user --profileOf 0 {INST_TYPE[mode]} '{name}'", 30))
@@ -685,42 +709,43 @@ def top_task():
     m = re.search(r"topResumedActivity=ActivityRecord\{\S+ u(\d+) ([\w.]+)/\S+ t(\d+)", adb("dumpsys activity activities"))
     return (int(m.group(1)), m.group(2), int(m.group(3))) if m else None
 
-def wait_front(uid, pkg, tries=16):
+def wait_front(uid, pkg, tries=24):
     for _ in range(tries):
         t = top_task()
         if t and t[0] == uid and t[1] == pkg: return t
-        time.sleep(0.25)
+        time.sleep(0.2)
     return None
 
-def pin_guard():
-    """An instance stays pinned for its whole session: if the pin is undone on the server's screen, pin it again."""
-    while True:
-        time.sleep(2)
-        try:
-            with _ilock:
-                if not inst["pinned"] or not inst["app"]: continue
-                if "PINNED" in adb("dumpsys activity activities | grep mLockTaskModeState"): continue
-                uid, pkg = inst["app"]
-                t = top_task()
-                if not (t and t[0] == uid and t[1] == pkg):
-                    u = f"--user {uid} " if uid else ""
-                    adb(f"am start {u}-n $(cmd package resolve-activity --brief {u}-c android.intent.category.LAUNCHER {pkg} | tail -1)")
-                inst["pinned"] = False; instance_pin(uid, pkg); log("pin restored for", pkg)
-        except Exception as e: log("pin_guard", e)
+def home_pkg():
+    if not home_pkg_c[0]:
+        m = re.search(r"([\w.]+)/", adb("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1"))
+        home_pkg_c[0] = m.group(1) if m else "com.android.launcher3"
+    return home_pkg_c[0]
+home_pkg_c = [None]
 
-def instance_pin(uid, pkg):
-    for _ in range(16):                                  # the app takes a moment to come to the front
-        t = top_task()
-        if t and t[0] == uid and t[1] == pkg:
-            adb(f"am task lock {t[2]}"); inst["pinned"] = "PINNED" in adb("dumpsys activity activities | grep mLockTaskModeState"); return
-        time.sleep(0.5)
-    log("pin: app", pkg, "never came to the front")
+def desktop_guard():
+    """While a session is locked (an instance or app-only), the Android desktop and Recents never stay on screen: the
+    moment the launcher comes to the front (Home or Recents on the server's bar, Back out of the last screen), the app
+    that was in front comes back. Event-log driven, so it reacts within a frame or two instead of polling."""
+    while True:
+        try:
+            p = subprocess.Popen([ADB, "-s", target(), "shell", "logcat -b events -T 1 -v brief wm_set_resumed_activity:I '*:S'"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            for line in p.stdout:
+                m = re.search(r"\[(\d+),([\w.]+)/", line)
+                if not m: continue
+                uid, pkg = int(m.group(1)), m.group(2)
+                if (uid, pkg) in [(x["uid"], x["pkg"]) for x in sess["apps"]]: sess["front"] = (uid, pkg); continue
+                if sess["locked"] and sess["front"] and pkg == home_pkg():
+                    bg(bring_front, *sess["front"]); log("desktop blocked: back to", sess["front"][1])
+            p.wait()
+        except Exception as e: log("desktop_guard", e)
+        time.sleep(3)
 
 def instances_end(why):
     """End the app-only pin and delete the incognito profile (with all its data). Safe to call any time."""
     with _ilock:
-        inst["app"] = None
-        if inst["pinned"]: adb("am task lock stop"); inst["pinned"] = False; log("pin ended:", why)
+        sess.update(apps=[], front=None, locked=False)
         uid = inst["incognito"]
         if uid is not None:
             inst["incognito"] = None
@@ -746,7 +771,8 @@ def apps():
         if m: name = m.group(1).strip(); continue
         m = re.match(r"\s*packageName:\s*(\S+)", line)
         if m and name: res.append({"name": name, "pkg": m.group(1)}); name = None
-    return sorted(res, key=lambda a: a["name"].lower())
+    res = sorted(res, key=lambda a: a["name"].lower()); apps_cache[0] = res
+    return res
 APPID_FILE = f"{STATE}/appid"
 def stream_info():
     info = {"appname": "Android", "appid": "1560383409", "ts_ip": tailscale_ip()}
@@ -773,6 +799,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/apps": return self.reply(apps())
         if path == "/state": return self.reply(state())
         if path == "/ping": return self.reply(b"pong", "text/plain")
+        if path == "/session": return self.reply({"apps": sess["apps"], "front": list(sess["front"]) if sess["front"] else None, "locked": sess["locked"]})
         if path == "/device-by-ip" and self.client_address[0].startswith("127."):
             ip = parse_qs(u.query).get("ip", [""])[0]
             for i, l in list(links.items()):
@@ -848,7 +875,7 @@ def activate(parts, addr):
     apply_nav(dev["id"])
     push_battery(dev["id"])
 
-for fn in (link_server, vib_watch, clip_watch, mic_watch, app_watch, session_watch, instances_startup, pin_guard): bg(fn)
+for fn in (link_server, vib_watch, clip_watch, mic_watch, app_watch, session_watch, instances_startup, desktop_guard): bg(fn)
 bg(lambda: ThreadingHTTPServer(("0.0.0.0", 47556), H).serve_forever())
 while True:
     data, addr = s.recvfrom(256)
@@ -860,9 +887,13 @@ while True:
         a = t.split()
         if len(a) >= 2 and re.fullmatch(r"[\w.]+", a[1]):
             mode = next((x.lower() for x in a[2:] if x.lower() in ("normal", "incognito", "separate")), "normal")
-            bg(launch, a[1], mode, "pin" in (x.lower() for x in a[2:]), addr)
+            fl = [x.lower() for x in a[2:]]
+            bg(launch, a[1], mode, "pin" in fl, addr, "add" in fl)
+    elif t.upper().startswith("SWITCH "):                       # SWITCH <user> <pkg>: bring an open app of this session to the front
+        a = t.split()
+        if len(a) == 3 and a[1].isdigit() and re.fullmatch(r"[\w.]+", a[2]): bg(switch_to, int(a[1]), a[2])
     elif t.upper() in KEYS:
-        if t.upper() in ("HOME", "RECENTS") and inst["pinned"]: continue   # app-only: the desktop stays out of reach
+        if t.upper() in ("HOME", "RECENTS") and sess["locked"]: continue   # locked session: the desktop stays out of reach
         if t.upper() == "HOME" and not full_ui():
             subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         bg(adb, "input keyevent " + KEYS[t.upper()])

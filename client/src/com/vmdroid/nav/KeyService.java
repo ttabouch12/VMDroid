@@ -72,6 +72,7 @@ public class KeyService extends AccessibilityService {
             h.removeCallbacks(fabCheck); h.postDelayed(fabCheck, 1500);
         } else {
             h.removeCallbacks(fabCheck);
+            Switcher.close(this);
             if (fab == null) return;
             fab.animate().cancel();
             fab.setOnTouchListener(null);                               // a fading button must not catch touches
@@ -101,6 +102,7 @@ public class KeyService extends AccessibilityService {
 
     void removeFab() {
         h.removeCallbacks(fabCheck);
+        if (Switcher.root != null && wm != null) { try { wm.removeViewImmediate(Switcher.root); } catch (Exception ignored) {} Switcher.root = null; }
         View v = fab; fab = null; fabLp = null;
         if (v == null || wm == null) return;
         v.animate().cancel();
@@ -135,7 +137,7 @@ public class KeyService extends AccessibilityService {
         new Thread(() -> Cfg.udp(host, "RECENTS")).start();
     }
 
-    /** Drag along the edge (snaps to the nearer side on release), tap = menu, long-press = server Recents. */
+    /** Drag along the edge (snaps to the nearer side on release), tap = app switcher, long-press = server Recents. */
     static final class FabTouch implements View.OnTouchListener {
         final KeyService s;
         float downX, downY; int startX, startY; boolean dragging, longDone;
@@ -170,7 +172,7 @@ public class KeyService extends AccessibilityService {
                         Cfg.p(s).edit().putBoolean("fab_right", right).putFloat("fab_y", fy).apply();
                         s.placeFab();
                         try { s.wm.updateViewLayout(v, lp); } catch (Exception ignored) {}
-                    } else if (!longDone) s.exitStream();
+                    } else if (!longDone) Switcher.toggle(s);          // tap: open apps / add app / stream menu
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     s.h.removeCallbacks(longPress);

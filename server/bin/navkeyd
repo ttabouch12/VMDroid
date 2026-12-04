@@ -502,6 +502,51 @@ def sunconf_set(k, v):
             time.sleep(5)
     bg(restart_when_idle)
 
+# ---------------------------------------------------------------- server resources (RAM, CPU cores, storage) via the Proxmox API
+# The container can't change its own limits, so it asks Proxmox with a token that may only change this container's
+# memory, cores and disk (role VMDroidRes, made by install.sh). File: /etc/vmdroid/pve-token.json (root only).
+PVE_FILE = "/etc/vmdroid/pve-token.json"
+def pve(method, path, data=None):
+    import ssl
+    c = json.load(open(PVE_FILE))
+    ctx = ssl.create_default_context(cafile=c["ca"]) if c.get("ca") and os.path.exists(c["ca"]) else ssl._create_unverified_context()
+    ctx.check_hostname = False                  # the node certificate is pinned by its CA file, names don't matter here
+    body = urllib.parse.urlencode(data).encode() if data else None
+    rq = urllib.request.Request(f"https://{c['host']}:8006/api2/json{path}", data=body, method=method,
+                                headers={"Authorization": f"PVEAPIToken={c['token']}"})
+    return json.loads(urllib.request.urlopen(rq, timeout=20, context=ctx).read()).get("data"), c
+def res_get():
+    if not os.path.exists(PVE_FILE): return None
+    _, c = pve("GET", "/version")
+    n, ct, st = c["node"], c["ctid"], c["storage"]
+    cfg, _ = pve("GET", f"/nodes/{n}/lxc/{ct}/config")
+    node, _ = pve("GET", f"/nodes/{n}/status")
+    sto, _ = pve("GET", f"/nodes/{n}/storage/{st}/status")
+    mem = int(cfg.get("memory", 2048)); cores = int(cfg.get("cores", node["cpuinfo"]["cpus"]))
+    m = re.search(r"size=(\d+)([GMT])", cfg.get("rootfs", ""))
+    disk = int(m.group(1)) * {"G": 1, "M": 1 / 1024, "T": 1024}[m.group(2)] if m else 0
+    total = node["memory"]["total"] >> 20; free = node["memory"].get("available", node["memory"]["free"]) >> 20
+    return {"memory": mem, "memory_max": max(mem, min(total - 2048, mem + free - 1024)) // 512 * 512, "memory_total": total,
+            "cores": cores, "cores_max": node["cpuinfo"]["cpus"],
+            "disk": int(disk), "disk_max": int(disk + max(0, (sto.get("avail", 0) >> 30) - 5))}
+def res_set(k, v):
+    r = res_get()
+    if r is None: return {"ok": False, "error": "this server has no Proxmox token (run install.sh again)"}
+    _, c = pve("GET", "/version"); base = f"/nodes/{c['node']}/lxc/{c['ctid']}"
+    v = int(v)
+    if k == "res.memory":
+        if not 2048 <= v <= r["memory_max"]: return {"ok": False, "error": f"RAM must be 2–{r['memory_max'] // 1024} GB"}
+        pve("PUT", base + "/config", {"memory": v})
+    elif k == "res.cores":
+        if not 1 <= v <= r["cores_max"]: return {"ok": False, "error": f"1–{r['cores_max']} cores"}
+        pve("PUT", base + "/config", {"cores": v})
+    elif k == "res.disk":
+        if v <= r["disk"]: return {"ok": False, "error": "storage can only grow"}
+        if v > r["disk_max"]: return {"ok": False, "error": f"only {r['disk_max']} GB possible"}
+        pve("PUT", base + "/resize", {"disk": "rootfs", "size": f"{v}G"})
+    log("resources:", k, v)
+    return {"ok": True}
+
 def vm_settings_get():
     g = lambda c: adb(c).strip()
     num = lambda c, d: (lambda v: float(v) if v not in ("", "null") else d)(g(c))
@@ -517,10 +562,17 @@ def vm_settings_get():
         "server.session_reset": settings().get("session_reset", True),
         "server.require_approval": settings().get("require_approval", False),
         "server.nav": settings().get("nav", "auto"),
+        **res_block(),
     }
+def res_block():
+    try:
+        r = res_get()
+        return {"res." + k: v for k, v in r.items()} if r else {}
+    except Exception as e: return {"res.error": str(e)}
 
 def vm_settings_set(k, v):
     try:
+        if k.startswith("res."): return res_set(k, v)
         if k == "android.dark": adb(f"cmd uimode night {'yes' if v else 'no'}")
         elif k == "android.font_scale": adb(f"settings put system font_scale {float(v)}")
         elif k == "android.animations":

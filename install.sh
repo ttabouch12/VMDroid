@@ -149,6 +149,7 @@ VD_HOST_MAC=$(ip -br link show "$(ip route show default | awk '{print $5; exit}'
 EOF
 pct push "$CTID" /tmp/vmdroid.env /etc/vmdroid.env
 pct exec "$CTID" -- env VD_USER="$VD_USER" VD_PASS="$VD_PASS" bash /opt/vmdroid/server/ct-setup.sh
+bash "$(dirname "$0")/server/pve-token.sh" "$CTID" || echo "warning: resource token not set (Settings > Resources stays hidden)"
 
 say "7/7 Management command"
 install -m 755 "$HERE/vmdroid" /usr/local/bin/vmdroid

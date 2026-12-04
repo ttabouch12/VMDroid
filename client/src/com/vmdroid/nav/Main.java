@@ -474,12 +474,32 @@ public class Main extends Activity {
         loadVmSettings();
 
         LinearLayout a = cardBox(l, "Advanced");
-        reparent(host, a); reparent(remote, a); reparent(user, a); reparent(pass, a);
+        reparent(host, a); reparent(remote, a); reparent(user, a);
+        a.addView(passRow());
         row(a, secondary("Find server", x -> discover()), secondary("Save & test", x -> test()));
         row(a, secondary("Pair again", x -> pair()), secondary("Accessibility", x -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
         row(a, secondary("Permissions", x -> askPerms()), secondary("Run setup again", x -> { Cfg.p(this).edit().putBoolean("setup_done", false).apply(); showSetup(); }));
         int[] s = Cfg.screen(this);
         a.addView(label("Screen " + s[0] + "×" + s[1] + " @ " + s[2] + " dpi · " + Cfg.deviceName() + " · id " + Cfg.deviceId(this) + " · VMDroid " + BuildConfigVer.NAME, 12, dim));
+    }
+
+    /** The Sunshine password stays hidden; the eye shows it while needed. */
+    LinearLayout passRow() {
+        if (pass.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) pass.getParent()).removeView(pass);
+        LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL);
+        r.addView(pass, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView eye = label("Show", 14, accent); eye.setPadding(dp(12), dp(10), dp(8), dp(10));
+        eye.setBackground(UiKit.ripple(Color.TRANSPARENT, dp(12), UiKit.rippleColor(this))); eye.setClickable(true);
+        eye.setOnClickListener(v -> {
+            boolean hidden = (pass.getInputType() & InputType.TYPE_TEXT_VARIATION_PASSWORD) == InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            int sel = pass.getSelectionEnd();
+            pass.setInputType(InputType.TYPE_CLASS_TEXT | (hidden ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            pass.setTypeface(android.graphics.Typeface.DEFAULT);
+            if (sel >= 0) pass.setSelection(Math.min(sel, pass.length()));
+            eye.setText(hidden ? "Hide" : "Show");
+        });
+        r.addView(eye);
+        return r;
     }
 
     void buildAdvancedFields() {
@@ -512,9 +532,38 @@ public class Main extends Activity {
             vmChoice(g, "server.nav", "Navigation bar", new String[]{"Automatic", "Always buttons", "Never"}, new Object[]{"auto", "buttons", "none"});
             vmSwitch(g, "server.session_reset", "Fresh start per device", "End a stream's session when it closes, so each device gets its own size");
             vmSwitch(g, "server.require_approval", "Ask before new devices pair", "Off: devices on your network or Tailscale pair by themselves");
+            resourceRows();
             UiKit.fadeInChildren(vmBox);
         });
     }
+
+    /** RAM, CPU cores and storage of the server, offered only up to what the Proxmox host has free. */
+    void resourceRows() {
+        if (!vm.has("res.memory")) {
+            if (vm.has("res.error")) vmBox.addView(label("Resources: " + vm.optString("res.error"), 12, dim));
+            return;
+        }
+        LinearLayout g = vmGroup("Resources");
+        int mem = vm.optInt("res.memory"), memMax = vm.optInt("res.memory_max", mem);
+        List<String> mn = new ArrayList<>(); List<Object> mv = new ArrayList<>();
+        for (int m = 2048; m <= memMax; m += m < 8192 ? 1024 : 2048) { mn.add(gb(m) + (m == mem ? " (now)" : "")); mv.add(m); }
+        if (!mv.contains(mem)) { mn.add(gb(mem) + " (now)"); mv.add(mem); }
+        vmChoice(g, "res.memory", "RAM", mn.toArray(new String[0]), mv.toArray());
+        int cores = vm.optInt("res.cores"), cMax = vm.optInt("res.cores_max", cores);
+        List<String> cn = new ArrayList<>(); List<Object> cv = new ArrayList<>();
+        for (int c = 1; c <= cMax; c++) { cn.add(c + (c == 1 ? " core" : " cores") + (c == cores ? " (now)" : "")); cv.add(c); }
+        vmChoice(g, "res.cores", "CPU cores", cn.toArray(new String[0]), cv.toArray());
+        int disk = vm.optInt("res.disk"), dMax = vm.optInt("res.disk_max", disk);
+        List<String> dn = new ArrayList<>(); List<Object> dv = new ArrayList<>();
+        dn.add(disk + " GB (now)"); dv.add(disk);
+        for (int add : new int[]{8, 16, 32, 64, 128, 256}) if (disk + add <= dMax) { dn.add((disk + add) + " GB  (+" + add + " GB)"); dv.add(disk + add); }
+        vmChoice(g, "res.disk", "Storage", dn.toArray(new String[0]), dv.toArray());
+        TextView note = label("Applied live, no restart. The host has " + gb(vm.optInt("res.memory_total")) + " RAM and " + cMax
+                + " cores; storage can only grow (up to " + dMax + " GB here).", 12, dim);
+        note.setPadding(dp(6), dp(6), dp(6), 0);
+        vmBox.addView(note);
+    }
+    static String gb(int mb) { return (mb % 1024 == 0 ? String.valueOf(mb / 1024) : String.format(java.util.Locale.US, "%.1f", mb / 1024f)) + " GB"; }
 
     /** A titled, rounded group of setting rows. */
     LinearLayout vmGroup(String title) {

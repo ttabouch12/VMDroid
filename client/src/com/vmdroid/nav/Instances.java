@@ -35,6 +35,14 @@ final class Instances {
         launch(host, pkg, pick == null ? NORMAL : pick[0], pick != null && "1".equals(pick[1]));
     }
 
+    /** Open it and wait until the app is in front on the server (so the stream never shows the desktop first). */
+    static String launchAndWait(String host, String pkg, String[] pick) {
+        String mode = pick == null ? NORMAL : pick[0];
+        String r = Cfg.udpAsk(host, command(pkg, mode, pick != null && "1".equals(pick[1])), 15000);
+        if (r == null) android.os.SystemClock.sleep(NORMAL.equals(mode) ? 600 : 2500);   // older server: no answer
+        return r;
+    }
+
     /**
      * Ask how to open this app: Normal / Incognito / Separate instance, plus the App-only switch.
      * onPick gets {mode, "1"|"0"} on Open, or null when the person backs out. App-only is remembered per app;
@@ -62,7 +70,7 @@ final class Instances {
         pin.setPadding(0, (int) (10 * d), 0, 0);
         col.addView(pin);
         TextView hint = new TextView(a); hint.setTextSize(12); hint.setAlpha(0.6f);
-        hint.setText("Home and Recents stay inside the app until the stream ends.");
+        hint.setText("Incognito and Separate are always app only: Home and Recents stay inside the app until you disconnect.");
         col.addView(hint);
         final boolean[] done = {false};
         AlertDialog dlg = new AlertDialog.Builder(a).setTitle(name == null || name.isEmpty() ? "Open app" : "Open " + name).setView(col)

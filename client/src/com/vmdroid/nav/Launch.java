@@ -89,7 +89,10 @@ public class Launch extends Activity {
                 Cfg.wake(this);
                 for (int i = 0; i < 12 && r == null; i++) r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2], 5000);
             }
-            if (pkg != null && !pkg.isEmpty()) Instances.launch(host, pkg, pick); else Cfg.udp(host, "HOME");
+            if (pkg != null && !pkg.isEmpty()) {
+                if (pick != null && !Instances.NORMAL.equals(pick[0])) status(Instances.INCOGNITO.equals(pick[0]) ? "Opening incognito…" : "Opening separate instance…");
+                Instances.launchAndWait(host, pkg, pick);
+            } else Cfg.udp(host, "HOME");
             // refresh stream identity (host uuid / app id) in the background
             String si = Cfg.getStr("http://" + host + ":" + Cfg.HTTP_PORT + "/stream-info", 2000);
             if (si != null) try {

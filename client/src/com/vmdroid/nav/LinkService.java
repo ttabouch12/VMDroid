@@ -363,15 +363,37 @@ public class LinkService extends Service {
         public void onActivityResumed(android.app.Activity a) {
             if (!a.getClass().getName().equals("com.limelight.Game")) return;
             gameTask = a.getTaskId(); game = new java.lang.ref.WeakReference<>(a);
+            edgeToEdge(a);
             if (s.on("rotation")) a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
             Gestures.wrapBack(a);
         }
-        public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
+        public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {
+            if (a.getClass().getName().equals("com.limelight.Game")) edgeToEdge(a);
+        }
         public void onActivityStarted(android.app.Activity a) {}
         public void onActivityPaused(android.app.Activity a) {}
         public void onActivityStopped(android.app.Activity a) {}
         public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
         public void onActivityDestroyed(android.app.Activity a) { if (a.getClass().getName().equals("com.limelight.Game")) gameTask = -1; }
+    }
+    /** The stream fills the whole screen, under the status bar and the camera cutout, whatever was on screen before it. */
+    static void edgeToEdge(android.app.Activity a) {
+        try {
+            android.view.Window w = a.getWindow();
+            android.view.WindowManager.LayoutParams lp = w.getAttributes();
+            if (Build.VERSION.SDK_INT >= 30) lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            else if (Build.VERSION.SDK_INT >= 28) lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            w.setAttributes(lp);
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false);
+                android.view.WindowInsetsController c = w.getInsetsController();
+                if (c != null) {
+                    c.hide(android.view.WindowInsets.Type.systemBars());
+                    c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            }
+        } catch (Exception ignored) {}
     }
     static volatile int gameTask = -1;
     static volatile java.lang.ref.WeakReference<android.app.Activity> game;

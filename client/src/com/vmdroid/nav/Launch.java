@@ -21,7 +21,8 @@ public class Launch extends Activity {
         float d = getResources().getDisplayMetrics().density;
         final android.widget.ImageView iv = new android.widget.ImageView(this);
         android.graphics.Bitmap bm = Cfg.cachedIcon(this, pkg);
-        if (bm != null) iv.setImageBitmap(bm); else iv.setImageResource(android.R.drawable.sym_def_app_icon);
+        int own = getResources().getIdentifier("vmd_icon", "drawable", getPackageName());
+        if (bm != null) iv.setImageBitmap(bm); else iv.setImageResource(own != 0 ? own : android.R.drawable.sym_def_app_icon);
         col.addView(iv, new android.widget.LinearLayout.LayoutParams((int) (112 * d), (int) (112 * d)));
         sub = new android.widget.TextView(this); sub.setTextColor(0x99FFFFFF); sub.setTextSize(13); sub.setGravity(android.view.Gravity.CENTER);
         sub.setPadding(0, (int) (20 * d), 0, 0); col.addView(sub);

@@ -20,10 +20,15 @@ final class Preset {
 
     static Preset get(String key) { for (Preset p : ALL) if (p.key.equals(key)) return p; return ALL[0]; }
 
-    /** "WxH" in portrait, in multiples of 16: other sizes get padded and rescaled by the encoder (blurry, wrong size). */
+    /**
+     * "WxH" with the shape of this screen as it is held right now (portrait phone 20:9, landscape TV 16:9, ...),
+     * in multiples of 16 (other sizes get padded and rescaled by the encoder). The height follows the rounded width
+     * so the shape stays as close to the screen's as possible.
+     */
     String resolution(Context c) {
-        int[] s = Cfg.screen(c);
-        int w = Math.round(s[0] * scale / 16) * 16, h = Math.round(s[1] * scale / 16) * 16;
+        int[] s = Cfg.screenNow(c);
+        int w = Math.max(16, Math.round(s[0] * scale / 16) * 16);
+        int h = Math.max(16, Math.round(w * (float) s[1] / s[0] / 16) * 16);
         return w + "x" + h;
     }
 
@@ -36,7 +41,7 @@ final class Preset {
                 .putString("list_resolution", res).putString("edit_diy_w_h", res)
                 .putString("list_fps", String.valueOf(fps)).putInt("seekbar_bitrate_kbps", mbps * 1000)
                 .putString("frame_pacing", "balanced").putBoolean("checkbox_reduce_refresh_rate", true)
-                .putBoolean("checkbox_auto_invert_video_resolution", false).putBoolean("checkbox_auto_orientation", phone)
+                .putBoolean("checkbox_auto_invert_video_resolution", false).putBoolean("checkbox_auto_orientation", true)
                 .commit();
         try {   // what the streaming client will actually use
             Object pc = Class.forName("com.limelight.preferences.PreferenceConfiguration").getMethod("readPreferences", Context.class).invoke(null, c);

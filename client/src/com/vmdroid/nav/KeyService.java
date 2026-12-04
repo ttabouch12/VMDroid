@@ -36,8 +36,19 @@ public class KeyService extends AccessibilityService {
     @Override protected void onServiceConnected() {
         instance = this;
         AccessibilityServiceInfo info = getServiceInfo();
-        if (info != null) { info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON; setServiceInfo(info); }
         if (Build.VERSION.SDK_INT >= 26) getAccessibilityButtonController().registerAccessibilityButtonCallback(new ExitButton(this));
+        showButton(false);
+    }
+
+    /** The accessibility (menu) button is only shown while a stream is open. */
+    boolean buttonShown = true;
+    void showButton(boolean show) {
+        if (show == buttonShown) return;
+        AccessibilityServiceInfo info = getServiceInfo();
+        if (info == null) return;
+        if (show) info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON;
+        else info.flags &= ~AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON;
+        setServiceInfo(info); buttonShown = show;
     }
 
     static final class ExitButton extends AccessibilityButtonController.AccessibilityButtonCallback {
@@ -133,6 +144,7 @@ public class KeyService extends AccessibilityService {
             else if (!p.equals("android") && !p.equals("com.android.systemui") && !p.equals(getPackageName())) { fgPkg = p; fgClass = c; }
             boolean st = streaming();
             if (st && !wasStreaming) onStreamFocus();
+            if (st != wasStreaming) showButton(st);
             wasStreaming = st;
         }
         if (e.getPackageName() == null || !Cfg.isStreamPkg(this, e.getPackageName().toString())) return;

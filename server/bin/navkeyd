@@ -94,7 +94,8 @@ def apply_profile(dev_id, force=False):
 nav_mode = [None]
 def apply_nav(dev_id):
     """Gesture-navigation phones get the server Android's own 3-button bar in the stream; button devices get no bar."""
-    want = "buttons" if profile(dev_id).get("gesture_nav") else "none"
+    want = settings().get("nav", "auto")
+    if want == "auto": want = "buttons" if profile(dev_id).get("gesture_nav") else "none"
     if nav_mode[0] == want: return
     if want == "buttons":
         adb("cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton; "
@@ -368,7 +369,7 @@ def session_watch():
             pending = [0]
             def closer(token):
                 time.sleep(8)
-                if pending[0] == token and not streaming_now():
+                if pending[0] == token and not streaming_now() and settings().get("session_reset", True):
                     end_session(); applied_reset()
             for line in p.stdout:
                 if "CLIENT DISCONNECTED" in line:
@@ -470,7 +471,72 @@ def admin(m):
         t += "linked devices: " + ", ".join(links.keys()) + "\n"
         t += "Android adb: " + ("ok" if adb("echo ok").strip() == "ok" else "NOT reachable") + "\n"
         return {"ok": True, "text": t}
+    if a == "shell":
+        cmd = str(m.get("cmd", ""))[:4000]
+        if m.get("target") == "android":
+            out = adb(cmd + " 2>&1")
+        else:
+            try: r = subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=45, env=ENV, cwd="/root")
+            except subprocess.TimeoutExpired: return {"ok": True, "text": "(timed out after 45 s)"}
+            out = r.stdout + r.stderr
+        return {"ok": True, "text": out[-20000:] or "(no output)"}
+    if a == "settings_get": return {"ok": True, "settings": vm_settings_get()}
+    if a == "settings_set": return vm_settings_set(str(m.get("key", "")), m.get("value"))
     return {"ok": False, "error": "unknown action"}
+
+SUNCONF = "/root/.config/sunshine/sunshine.conf"
+def sunconf_get(k, default=None):
+    try:
+        for l in open(SUNCONF):
+            if l.split("=")[0].strip() == k: return l.split("=", 1)[1].strip()
+    except Exception: pass
+    return default
+def sunconf_set(k, v):
+    lines = [l for l in open(SUNCONF) if l.split("=")[0].strip() != k]
+    if v is not None: lines.append(f"{k} = {v}\n")
+    open(SUNCONF, "w").writelines(lines)
+    def restart_when_idle():
+        for _ in range(720):
+            if not streaming_now(): subprocess.run(["systemctl", "restart", "sunshine-android"]); return
+            time.sleep(5)
+    bg(restart_when_idle)
+
+def vm_settings_get():
+    g = lambda c: adb(c).strip()
+    num = lambda c, d: (lambda v: float(v) if v not in ("", "null") else d)(g(c))
+    vol = re.search(r"volume is (\d+) in range \[(\d+)\.\.(\d+)\]", g("cmd media_session volume --stream 3 --get"))
+    return {
+        "android.dark": "yes" in g("cmd uimode night"),
+        "android.font_scale": num("settings get system font_scale", 1.0),
+        "android.animations": num("settings get global window_animation_scale", 1.0),
+        "android.stay_awake": g("settings get system screen_off_timeout") == "2147483647",
+        "android.media_volume": int(vol.group(1)) if vol else None, "android.media_volume_max": int(vol.group(3)) if vol else 15,
+        "stream.codec": "h264" if sunconf_get("hevc_mode") == "1" else "hevc",
+        "stream.fec": int(sunconf_get("fec_percentage", "20")),
+        "server.session_reset": settings().get("session_reset", True),
+        "server.require_approval": settings().get("require_approval", False),
+        "server.nav": settings().get("nav", "auto"),
+    }
+
+def vm_settings_set(k, v):
+    try:
+        if k == "android.dark": adb(f"cmd uimode night {'yes' if v else 'no'}")
+        elif k == "android.font_scale": adb(f"settings put system font_scale {float(v)}")
+        elif k == "android.animations":
+            f = float(v); adb(f"settings put global window_animation_scale {f}; settings put global transition_animation_scale {f}; settings put global animator_duration_scale {f}")
+        elif k == "android.stay_awake": adb(f"settings put system screen_off_timeout {2147483647 if v else 600000}")
+        elif k == "android.media_volume": adb(f"cmd media_session volume --stream 3 --set {int(v)}")
+        elif k == "stream.codec": sunconf_set("hevc_mode", "1" if v == "h264" else "2")
+        elif k == "stream.fec": sunconf_set("fec_percentage", int(v))
+        elif k in ("server.session_reset", "server.require_approval"):
+            st = settings(); st[k.split(".")[1]] = bool(v); json.dump(st, open(SETTINGS, "w"))
+        elif k == "server.nav":
+            st = settings(); st["nav"] = v if v in ("auto", "buttons", "none") else "auto"; json.dump(st, open(SETTINGS, "w"))
+            nav_mode[0] = None; a = active_id()
+            if a: apply_nav(a)
+        else: return {"ok": False, "error": "unknown setting"}
+        return {"ok": True}
+    except Exception as e: return {"ok": False, "error": str(e)}
 
 UPLOADS = "/root/uploads"
 def install_upload(h, q):
@@ -505,10 +571,15 @@ def open_store(m):
     """Open a Play Store page (package name or link) inside the server's Android."""
     p = profile(m.get("id", ""))
     if not p.get("token") or not hmac.compare_digest(str(m.get("token", "")), p["token"]): return {"ok": False, "error": "not allowed"}
-    mm = re.search(r"id=([\w.]+)", str(m.get("link", ""))) or re.fullmatch(r"([\w.]+)", str(m.get("link", "")))
-    if not mm: return {"ok": False, "error": "no app in that link"}
+    link = str(m.get("link", ""))
     if not full_ui():
         subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1.5)
+    if link.startswith("search:"):                                   # an app name: open the store's search
+        from urllib.parse import quote
+        adb(f"am start -a android.intent.action.VIEW -d 'market://search?q={quote(link[7:].strip()[:80])}' com.android.vending")
+        return {"ok": True}
+    mm = re.search(r"id=([\w.]+)", link) or re.fullmatch(r"([\w.]+)", link)
+    if not mm: return {"ok": False, "error": "no app in that link"}
     adb(f"am start -a android.intent.action.VIEW -d market://details?id={mm.group(1)} com.android.vending")
     return {"ok": True, "pkg": mm.group(1)}
 

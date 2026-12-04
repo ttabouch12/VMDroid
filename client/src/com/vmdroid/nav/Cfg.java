@@ -51,6 +51,13 @@ final class Cfg {
         return new int[]{Math.min(m.widthPixels, m.heightPixels), Math.max(m.widthPixels, m.heightPixels), m.densityDpi};
     }
 
+    /** The screen exactly as it is now (orientation included): stream sizes follow its shape, e.g. 1920x1080 stays 16:9. */
+    static int[] screenNow(Context c) {
+        DisplayMetrics m = new DisplayMetrics();
+        ((WindowManager) c.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getRealMetrics(m);
+        return new int[]{m.widthPixels, m.heightPixels, m.densityDpi};
+    }
+
     static void udp(String host, String msg) {
         try (DatagramSocket s = new DatagramSocket()) {
             byte[] b = msg.getBytes();

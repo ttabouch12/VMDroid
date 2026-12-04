@@ -19,8 +19,8 @@
     <package android:name="com.limelight.noir"/>
     <package android:name="com.limelight"/>
   </queries>
-  <application android:label="VMDroid" android:icon="@android:drawable/ic_menu_compass" android:usesCleartextTraffic="true">
-    <activity android:name="com.vmdroid.nav.Main" android:exported="true" android:windowSoftInputMode="adjustResize">
+  <application android:label="VMDroid" android:icon="@drawable/vmd_icon" android:usesCleartextTraffic="true">
+    <activity android:name="com.vmdroid.nav.Main" android:icon="@drawable/vmd_icon" android:roundIcon="@drawable/vmd_icon" android:exported="true" android:windowSoftInputMode="adjustResize">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>

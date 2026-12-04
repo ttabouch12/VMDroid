@@ -27,6 +27,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -40,15 +41,21 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Guided setup (one "Continue" button), stream quality presets, per-device features, advanced settings. */
+/**
+ * VMDroid's main screen. Until the device is set up it shows the setup steps; after that it is a tabbed app:
+ * Home (status, open Android), Apps (server apps, installing apps), Server (diagnostics, logs, terminal, restarts)
+ * and Settings (stream quality, device features, the server Android's settings, advanced).
+ */
 public class Main extends Activity {
-    EditText host, user, pass, remote;
-    TextView status, sLink, sQuality, stepsView, nextTitle, nextDesc;
-    Button cont;
-    LinearLayout advanced, featureBox;
     final Handler h = new Handler(Looper.getMainLooper());
     final List<ShortcutInfo> pinQueue = new ArrayList<>();
-    int bg, card, fg, dim, accent;
+    int bg, card, fg, dim, accent, tileC;
+    FrameLayout content; LinearLayout tabBar; TextView status; int tab = 0;
+    EditText host, user, pass, remote;            // live in Settings › Advanced (also used by setup)
+    TextView stepsView, nextTitle, nextDesc, sLink, homeStatus, serverTiles; Button cont;
+    LinearLayout featureBox, appsGrid, vmBox; JSONObject vm;
+    static final String[] TABS = {"Home", "Apps", "Server", "Settings"};
+    static final String[] TAB_ICONS = {"⌂", "▦", "▤", "⚙"};
 
     static final String[][] FEATURES = {
             {"notifications", "Notifications", "Server app notifications pop up here, even when the stream is closed"},
@@ -58,101 +65,49 @@ public class Main extends Activity {
             {"mic", "Microphone", "Server apps can use this mic, only while they record"},
             {"rotation", "Rotation", "Turning this device rotates the server's Android"}};
 
-    // ------------------------------------------------------------------ layout
+    // ------------------------------------------------------------------ frame
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (getActionBar() != null) getActionBar().hide();
+        // the keyboard only opens when a text box is tapped
+        getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         bg = dark ? Color.BLACK : Color.rgb(246, 247, 251); card = dark ? Color.rgb(24, 25, 30) : Color.WHITE;
         fg = dark ? Color.rgb(236, 237, 242) : Color.rgb(20, 22, 28); dim = dark ? Color.rgb(150, 152, 165) : Color.rgb(100, 104, 118);
+        tileC = dark ? Color.rgb(34, 36, 44) : Color.rgb(236, 240, 250);
         accent = Color.rgb(92, 140, 255);
-        getWindow().setStatusBarColor(bg); getWindow().setNavigationBarColor(bg);
-        if (!dark) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-
-        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(bg); sv.setFillViewport(true);
-        LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(dp(20), dp(28), dp(20), dp(48));
-        int max = dp(720); LinearLayout wrap = new LinearLayout(this); wrap.setGravity(Gravity.CENTER_HORIZONTAL); wrap.addView(l, new LinearLayout.LayoutParams(-1, -2));
-        l.setLayoutParams(new LinearLayout.LayoutParams(Math.min(max, getResources().getDisplayMetrics().widthPixels), -2));
-        sv.addView(wrap);
-
-        TextView t = label("VMDroid", 30, fg); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); l.addView(t);
-        l.addView(label("Your server's Android apps, on this device.", 15, dim));
-
-        // --- setup card
-        LinearLayout c1 = cardBox(l, "Set up this device");
-        stepsView = label("", 15, fg); stepsView.setLineSpacing(dp(4), 1f); c1.addView(stepsView);
-        nextTitle = label("", 17, fg); nextTitle.setTypeface(Typeface.DEFAULT_BOLD); nextTitle.setPadding(0, dp(14), 0, dp(2)); c1.addView(nextTitle);
-        nextDesc = label("", 14, dim); c1.addView(nextDesc);
-        cont = primary("Continue"); cont.setOnClickListener(v -> next()); c1.addView(cont, lp(-1, dp(52), 0, dp(14), 0, 0));
-        status = label("", 14, accent); status.setPadding(0, dp(8), 0, 0); c1.addView(status);
-
-        // --- quality
-        LinearLayout c2 = cardBox(l, "Stream quality");
-        sQuality = label("", 14, dim); c2.addView(sQuality);
-        Button q = secondary("Choose a preset…"); q.setOnClickListener(v -> choosePreset()); c2.addView(q, lp(-1, -2, 0, dp(10), 0, 0));
-
-        // --- features
-        LinearLayout c3 = cardBox(l, "On this device");
-        sLink = label("", 14, dim); c3.addView(sLink);
-        featureBox = new LinearLayout(this); featureBox.setOrientation(LinearLayout.VERTICAL); c3.addView(featureBox);
-        for (String[] f : FEATURES) {
-            Switch sw = new Switch(this); sw.setText(f[1]); sw.setTextColor(fg); sw.setTextSize(16); sw.setTag(f[0]);
-            sw.setPadding(0, dp(12), 0, 0);
-            sw.setOnCheckedChangeListener((x, on) -> { if (x.isPressed()) { LinkService.setFeature(f[0], on); if (on && f[0].equals("notifications")) askPerms(); if (on && f[0].equals("mic")) askPerms(); } });
-            featureBox.addView(sw); featureBox.addView(label(f[2], 13, dim));
+        getWindow().setStatusBarColor(bg); getWindow().setNavigationBarColor(card);
+        if (!dark) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(bg);
+        content = new FrameLayout(this); root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        status = label("", 13, accent); status.setPadding(dp(20), dp(4), dp(20), dp(4)); status.setGravity(Gravity.CENTER);
+        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        tabBar = new LinearLayout(this); tabBar.setBackgroundColor(card); tabBar.setPadding(0, dp(6), 0, dp(6));
+        for (int i = 0; i < TABS.length; i++) {
+            final int k = i;
+            LinearLayout t = new LinearLayout(this); t.setOrientation(LinearLayout.VERTICAL); t.setGravity(Gravity.CENTER);
+            TextView ic = label(TAB_ICONS[i], 20, dim); ic.setGravity(Gravity.CENTER); t.addView(ic);
+            TextView tx = label(TABS[i], 12, dim); tx.setGravity(Gravity.CENTER); t.addView(tx);
+            t.setOnClickListener(v -> showTab(k));
+            tabBar.addView(t, new LinearLayout.LayoutParams(0, dp(56), 1));
         }
-        if (Cfg.merged()) {
-            Button pa = secondary("Quality per app (e.g. YouTube on Sharp)"); pa.setOnClickListener(v -> perAppQuality());
-            c2.addView(pa, lp(-1, -2, 0, dp(6), 0, 0));
-        }
-        Button ap = secondary("Add more server apps to the home screen"); ap.setOnClickListener(v -> chooseApps()); c3.addView(ap, lp(-1, -2, 0, dp(14), 0, 0));
-        Button cp = secondary("Copy an app from this phone to the server"); cp.setOnClickListener(v -> copyApp()); c3.addView(cp, lp(-1, -2, 0, dp(6), 0, 0));
-        c3.addView(label("Tip: share any .apk or Play Store link to VMDroid to install it on the server.", 12, dim));
-        Button sp = secondary("Check connection speed"); sp.setOnClickListener(v -> speedTest()); c3.addView(sp, lp(-1, -2, 0, dp(6), 0, 0));
-
-        // --- server tools
-        LinearLayout c7 = cardBox(l, "Server tools");
-        c7.addView(label("Restart parts of the server or see what is wrong. Only devices set up with this server can use these.", 13, dim));
-        row(c7, secondary("Diagnose", v -> admin("diag")), secondary("Logs", v -> admin("logs")));
-        row(c7, secondary("Restart streaming", v -> confirmAdmin("restart_stream", "Restart the streaming service? Open streams stop.")),
-                secondary("Restart Android", v -> confirmAdmin("restart_android", "Restart the server's Android? Takes about a minute.")));
-        row(c7, secondary("Reboot server", v -> confirmAdmin("reboot", "Reboot the whole server container? Takes about 2 minutes.")),
-                secondary("SSH", v -> openSsh()));
-        c7.addView(secondary("Sunshine web page", v -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + Cfg.live(this) + ":47990")))));
-
-        // --- advanced (collapsed)
-        TextView adv = label("Advanced ▾", 15, accent); adv.setPadding(dp(4), dp(22), 0, dp(8)); l.addView(adv);
-        advanced = new LinearLayout(this); advanced.setOrientation(LinearLayout.VERTICAL); advanced.setVisibility(View.GONE); l.addView(advanced);
-        adv.setOnClickListener(v -> { boolean open = advanced.getVisibility() != View.VISIBLE; advanced.setVisibility(open ? View.VISIBLE : View.GONE); adv.setText(open ? "Advanced ▴" : "Advanced ▾"); });
-        LinearLayout c4 = cardBox(advanced, "Server");
-        host = edit(c4, "Server address (e.g. 192.168.1.173)", Cfg.host(this), InputType.TYPE_CLASS_TEXT);
-        remote = edit(c4, "Away-from-home address (Tailscale IP, optional)", Cfg.remoteHost(this), InputType.TYPE_CLASS_TEXT);
-        row(c4, secondary("Find automatically", v -> discover()), secondary("Save & test", v -> test()));
-        LinearLayout c5 = cardBox(advanced, "Sunshine login (only if pairing asks for it)");
-        user = edit(c5, "Sunshine username", Cfg.p(this).getString("user", ""), InputType.TYPE_CLASS_TEXT);
-        pass = edit(c5, "Sunshine password", Cfg.p(this).getString("pass", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        c5.addView(secondary("Save", v -> { save(); toast("Saved"); }));
-        LinearLayout c6 = cardBox(advanced, "Manual steps");
-        c6.addView(secondary("Install / update Artemis", v -> installArtemis()));
-        c6.addView(secondary("Accessibility settings", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
-        c6.addView(secondary("Pair again", v -> pair()));
-        c6.addView(secondary("Wake the server (Wake-on-LAN)", v -> { new Thread(() -> Cfg.wake(this)).start(); toast(Cfg.p(this).getString("wol_mac", "").isEmpty() ? "Server address for waking not known yet" : "Wake signal sent"); }));
-        c6.addView(secondary("Open the full Android desktop", v -> startActivity(new Intent(this, Launch.class).putExtra("pkg", ""))));
-        int[] s = Cfg.screen(this);
-        c6.addView(label("Screen " + s[0] + "×" + s[1] + " @ " + s[2] + " dpi · " + Cfg.deviceName() + " · id " + Cfg.deviceId(this) + " · VMDroid " + BuildConfigVer.NAME, 12, dim));
-        setContentView(sv);
+        root.addView(tabBar, new LinearLayout.LayoutParams(-1, -2));
+        setContentView(root);
+        buildAdvancedFields();
+        if (setupDone()) showTab(Cfg.p(this).getInt("tab", 0)); else showSetup();
     }
 
     @Override protected void onResume() {
-        super.onResume(); refresh();
+        super.onResume();
         if (!Cfg.host(this).isEmpty()) LinkService.start(this, true);
-        else if (!searched) { searched = true; discover(); }          // fresh install: look for the server straight away
-        h.removeCallbacks(tick); h.postDelayed(tick, 1500);
+        else if (!searched) { searched = true; discover(); }
+        h.removeCallbacks(tick); h.postDelayed(tick, 1200);
         if (!pinQueue.isEmpty()) h.postDelayed(this::pinNext, 400);
     }
     @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); }
     @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (f) LinkService.pushClipboard(this); }
-    @Override public void onRequestPermissionsResult(int c, String[] p, int[] r) { LinkService.start(this, true); refresh(); }
+    @Override public void onRequestPermissionsResult(int c, String[] p, int[] r) { LinkService.start(this, true); }
+    @Override public void onBackPressed() { if (tab != 0 && setupDone()) showTab(0); else super.onBackPressed(); }
 
     final Runnable tick = new Tick(this);
     static final class Tick implements Runnable {
@@ -160,106 +115,416 @@ public class Main extends Activity {
         public void run() { m.refresh(); m.h.postDelayed(this, 1500); }
     }
 
-    // ------------------------------------------------------------------ guided setup
-    static final int S_SERVER = 0, S_ARTEMIS = 1, S_ACCESS = 2, S_PAIR = 3, S_QUALITY = 4, S_APPS = 5, S_DONE = 6;
-    static final String[] STEP_NAMES = {"Find your server", "Install Artemis (the streaming app)", "Turn on VMDroid in Accessibility",
-            "Pair with the server", "Pick stream quality", "Put server apps on this home screen"};
+    void refresh() {
+        if (!setupDone()) { if (stepsView != null) refreshSetup(); return; }
+        if (stepsView != null) { showTab(0); return; }               // setup just finished
+        if (homeStatus != null) homeStatus.setText(statusLine());
+        if (KeyService.pairing) say(KeyService.pairStatus);
+        if (sLink != null) linkStatus();
+    }
+
+    void showTab(int k) {
+        tab = k; Cfg.p(this).edit().putInt("tab", k).apply();
+        stepsView = null; homeStatus = null; sLink = null; appsGrid = null; serverTiles = null; vmBox = null;
+        tabBar.setVisibility(View.VISIBLE);
+        for (int i = 0; i < tabBar.getChildCount(); i++) {
+            LinearLayout t = (LinearLayout) tabBar.getChildAt(i);
+            int c = i == k ? accent : dim;
+            ((TextView) t.getChildAt(0)).setTextColor(c); ((TextView) t.getChildAt(1)).setTextColor(c);
+        }
+        content.removeAllViews();
+        LinearLayout page = page(TABS[k]);
+        if (k == 0) buildHome(page); else if (k == 1) buildApps(page); else if (k == 2) buildServer(page); else buildSettings(page);
+    }
+
+    LinearLayout page(String title) {
+        ScrollView sv = new ScrollView(this); sv.setFillViewport(true);
+        LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(dp(20), dp(24), dp(20), dp(24));
+        LinearLayout wrap = new LinearLayout(this); wrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        wrap.addView(l, new LinearLayout.LayoutParams(Math.min(dp(720), getResources().getDisplayMetrics().widthPixels), -2));
+        sv.addView(wrap); content.addView(sv);
+        TextView t = label(title, 30, fg); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); l.addView(t);
+        return l;
+    }
+
+    // ------------------------------------------------------------------ setup (once)
+    static final int S_SERVER = 0, S_ARTEMIS = 1, S_ACCESS = 2, S_PAIR = 3, S_QUALITY = 4, S_DONE = 5;
+    static final String[] STEP_NAMES = {"Find your server", "Install the streaming app", "Turn on VMDroid in Accessibility", "Pair with the server", "Pick stream quality"};
+    boolean searched, autoPaired;
 
     boolean done(int st) {
         switch (st) {
             case S_SERVER: return !Cfg.host(this).isEmpty() && !Cfg.p(this).getString("uuid", "").isEmpty();
-            case S_ARTEMIS: return Cfg.artemisPkg(this) != null;      // always true in the one-app build
-            case S_ACCESS: return KeyService.instance != null;
+            case S_ARTEMIS: return Cfg.artemisPkg(this) != null;
+            case S_ACCESS: return KeyService.instance != null || Cfg.p(this).getBoolean("a11y_seen", false);
             case S_PAIR: return Cfg.p(this).getBoolean("paired", false);
             case S_QUALITY: return !Cfg.p(this).getString("preset", "").isEmpty();
-            case S_APPS: return Cfg.p(this).getBoolean("apps_done", false);
         }
         return true;
     }
+    boolean setupDone() { return Cfg.p(this).getBoolean("setup_done", false); }
     int current() { for (int i = 0; i < S_DONE; i++) if (!done(i)) return i; return S_DONE; }
 
-    boolean autoPaired = false, searched = false;
-    void refresh() {
-        // one app: pair silently as soon as the server is known; nothing to tap
+    void showSetup() {
+        tabBar.setVisibility(View.GONE); content.removeAllViews();
+        LinearLayout l = page("VMDroid");
+        l.addView(label("Your server's Android apps, on this device. Set up once, then you're done.", 15, dim));
+        LinearLayout c = cardBox(l, "Set up this device");
+        stepsView = label("", 16, fg); stepsView.setLineSpacing(dp(6), 1f); c.addView(stepsView);
+        nextTitle = label("", 18, fg); nextTitle.setTypeface(Typeface.DEFAULT_BOLD); nextTitle.setPadding(0, dp(16), 0, dp(2)); c.addView(nextTitle);
+        nextDesc = label("", 14, dim); c.addView(nextDesc);
+        cont = primary("Continue"); cont.setOnClickListener(v -> next()); c.addView(cont, lp(-1, dp(54), 0, dp(16), 0, 0));
+        LinearLayout adv = cardBox(l, "Server not found?");
+        adv.addView(label("Type its address (home Wi-Fi or Tailscale) and tap Save.", 13, dim));
+        reparent(host, adv); reparent(remote, adv);
+        adv.addView(secondary("Save & test", v -> test()));
+        refreshSetup();
+    }
+    void reparent(View v, LinearLayout to) { if (v.getParent() != null) ((android.view.ViewGroup) v.getParent()).removeView(v); to.addView(v); }
+
+    void refreshSetup() {
+        if (KeyService.instance != null) Cfg.p(this).edit().putBoolean("a11y_seen", true).apply();
         if (Cfg.merged() && !autoPaired && done(S_SERVER) && !done(S_PAIR)) { autoPaired = true; pair(); }
         int cur = current();
+        if (cur == S_DONE) { Cfg.p(this).edit().putBoolean("setup_done", true).apply(); showTab(0); return; }
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < S_DONE; i++) sb.append(done(i) ? "✓  " : i == cur ? "➜  " : "○  ").append(STEP_NAMES[i]).append(i < S_DONE - 1 ? "\n" : "");
-        stepsView.setText(sb);
+        for (int i = 0; i < S_DONE; i++) {
+            if (i == S_ARTEMIS && Cfg.merged()) continue;
+            sb.append(done(i) ? "✓  " : i == cur ? "➜  " : "○  ").append(STEP_NAMES[i]).append("\n");
+        }
+        stepsView.setText(sb.toString().trim());
         String[] d = describe(cur);
         nextTitle.setText(d[0]); nextDesc.setText(d[1]); cont.setText(d[2]);
-        if (KeyService.pairing) status.setText(KeyService.pairStatus);
-        else if (KeyService.applying != null || !KeyService.applyStatus.isEmpty()) status.setText(KeyService.applyStatus);
-        Preset p = Cfg.p(this).getString("preset", "").isEmpty() ? null : Preset.get(Cfg.p(this).getString("preset", ""));
-        sQuality.setText(p == null ? "Not set yet. Suggested for this device: " + Preset.get(Preset.suggested(this)).name
-                : "Current: " + p.name + " · " + p.resolution(this) + ", " + p.fps + " fps, " + p.mbps + " Mbit/s");
-        linkStatus();
+        if (KeyService.pairing) say(KeyService.pairStatus);
+        else if (KeyService.applying != null) say(KeyService.applyStatus);
     }
 
     String[] describe(int st) {
         switch (st) {
-            case S_SERVER: return new String[]{"Find your server", "VMDroid looks for the server on this Wi-Fi.", "Find server"};
-            case S_ARTEMIS: return new String[]{"Install Artemis", "Artemis shows the server's screen. VMDroid downloads the right build from your server; confirm the install.", "Install Artemis"};
+            case S_SERVER: return new String[]{"Find your server", "Looking on this Wi-Fi and on Tailscale.", "Search again"};
+            case S_ARTEMIS: return new String[]{"Install the streaming app", "VMDroid downloads it from your server; confirm the install.", "Install"};
             case S_ACCESS: return new String[]{"Turn on VMDroid in Accessibility",
-                    "Needed for Back / Home / Recents, the menu button, and to set up Artemis for you. Find 'VMDroid' in the list and turn it on."
-                            + (Build.VERSION.SDK_INT >= 33 ? "\nIf the switch is greyed out: App info › ⋮ › 'Allow restricted settings', then try again." : ""), "Open Accessibility"};
+                    "Needed for Back / Home / Recents and the in-stream menu button. Find 'VMDroid' and switch it on."
+                            + (Build.VERSION.SDK_INT >= 33 ? "\nGreyed out? App info › ⋮ › 'Allow restricted settings', then try again." : ""), "Open Accessibility"};
             case S_PAIR: return new String[]{"Pair with the server", Cfg.merged() ? "Happens by itself in the background." : "VMDroid confirms the pairing code for you.", "Pair now"};
-            case S_QUALITY: return new String[]{"Pick stream quality", "VMDroid sets Artemis up for you. You can change this any time.", "Choose quality"};
-            case S_APPS: return new String[]{"Add server apps", "Pick which server apps get an icon here.", "Choose apps"};
+            case S_QUALITY: return new String[]{"Pick stream quality", "You can change it any time in Settings.", "Choose quality"};
         }
-        return new String[]{"All set", "Tap any server app icon on your home screen. The accessibility button opens Artemis' menu while streaming.", "Open the server's Android"};
+        return new String[]{"All set", "", "Open"};
     }
 
     void next() {
-        save();
         switch (current()) {
             case S_SERVER: if (Cfg.host(this).isEmpty()) discover(); else test(); break;
             case S_ARTEMIS: installArtemis(); break;
             case S_ACCESS:
-                if (Build.VERSION.SDK_INT >= 33) new AlertDialog.Builder(this).setTitle("Turn on VMDroid")
-                        .setMessage("In the next screen open 'VMDroid' (sometimes under 'Downloaded apps') and switch it on.\n\nIf it is greyed out, Android is blocking settings for apps installed outside the Play Store: tap 'App info' below, then ⋮ (top right) › 'Allow restricted settings', and come back.")
+                new AlertDialog.Builder(this).setTitle("Turn on VMDroid")
+                        .setMessage("In the next screen open 'VMDroid' (sometimes under 'Downloaded apps') and switch it on.\n\nIf it is greyed out: tap 'App info' below, then ⋮ (top right) › 'Allow restricted settings', and come back.")
                         .setPositiveButton("Open Accessibility", (x, y) -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
                         .setNeutralButton("App info", (x, y) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
                         .show();
-                else startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                 break;
-            case S_PAIR:
-                new AlertDialog.Builder(this).setTitle("Server notifications")
-                        .setMessage("Show the server's app notifications on this device too? You can change this later.")
-                        .setPositiveButton("Yes", (x, y) -> { Cfg.p(this).edit().putBoolean("want_notif", true).apply(); askPerms(); pair(); })
-                        .setNegativeButton("No", (x, y) -> { Cfg.p(this).edit().putBoolean("want_notif", false).apply(); askMic(); pair(); }).show();
-                break;
+            case S_PAIR: pair(); break;
             case S_QUALITY: choosePreset(); break;
-            case S_APPS: Cfg.p(this).edit().putBoolean("apps_done", true).apply(); chooseApps(); break;
-            default: startActivity(new Intent(this, Launch.class).putExtra("pkg", ""));
         }
     }
 
-    void askMic() { if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 4); }
-
     void pair() {
         save();
-        if (Cfg.merged()) {                                   // one app: pair in the background, nothing to watch
+        if (Cfg.merged()) {
             say("Pairing with your server…");
             new Thread(() -> {
                 String err = Cfg.directPair(this);
-                LinkService.setFeature("notifications", Cfg.p(this).getBoolean("want_notif", false));
                 say(err == null ? "✓ Paired" : "✗ Pairing failed: " + err);
-                h.post(this::refresh);
             }).start();
             return;
         }
         String ml = Cfg.artemisPkg(this);
-        if (ml == null) { toast("Install Artemis first"); return; }
+        if (ml == null) { toast("Install the streaming app first"); return; }
         if (KeyService.instance == null) { toast("Turn on VMDroid in Accessibility first"); return; }
         KeyService.startPairing();
         Intent i = new Intent(); i.setComponent(new ComponentName(ml, "com.limelight.PcView")); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(i);
-        h.postDelayed(() -> LinkService.setFeature("notifications", Cfg.p(this).getBoolean("want_notif", false)), 20000);
+    }
+
+    // ------------------------------------------------------------------ Home
+    void buildHome(LinearLayout l) {
+        homeStatus = label(statusLine(), 15, dim); l.addView(homeStatus);
+        Button open = primary("Open the server's Android");
+        open.setOnClickListener(v -> startActivity(new Intent("com.vmdroid.nav.LAUNCH").setClass(this, Launch.class).putExtra("pkg", "")));
+        l.addView(open, lp(-1, dp(56), 0, dp(20), 0, 0));
+        LinearLayout c = cardBox(l, "Your apps");
+        appsGrid = new LinearLayout(this); appsGrid.setOrientation(LinearLayout.VERTICAL); c.addView(appsGrid);
+        loadApps(appsGrid, 8);
+        LinearLayout q = cardBox(l, "Quick");
+        row(q, secondary("Quality", v -> choosePreset()), secondary("Speed test", v -> speedTest()));
+        row(q, secondary("Install app", v -> installMenu()), secondary("Wake server", v -> { new Thread(() -> Cfg.wake(this)).start(); toast("Wake signal sent"); }));
+    }
+
+    String statusLine() {
+        Preset p = Preset.get(Cfg.p(this).getString("preset", Preset.suggested(this)));
+        String net = LinkService.connected ? "● Connected to " + Cfg.p(this).getString("hostname", "server")
+                + (LinkService.liveHost != null && LinkService.liveHost.startsWith("100.") ? " over Tailscale" : "")
+                + (LinkService.rtt >= 0 ? " · " + LinkService.rtt + " ms" : "") : "○ Connecting to your server…";
+        return net + "\nQuality: " + p.name + " · " + p.resolution(this) + ", " + p.fps + " fps, " + p.mbps + " Mbit/s";
+    }
+
+    // ------------------------------------------------------------------ Apps
+    void buildApps(LinearLayout l) {
+        l.addView(label("Tap to open. Long-press for a home-screen icon or its own quality.", 14, dim));
+        Button inst = primary("Install an app on the server"); inst.setOnClickListener(v -> installMenu());
+        l.addView(inst, lp(-1, dp(52), 0, dp(16), 0, 0));
+        LinearLayout c = cardBox(l, "On your server");
+        appsGrid = new LinearLayout(this); appsGrid.setOrientation(LinearLayout.VERTICAL); c.addView(appsGrid);
+        loadApps(appsGrid, 999);
+        LinearLayout c2 = cardBox(l, "Home-screen icons");
+        c2.addView(secondary("Choose apps for this home screen", v -> chooseApps()));
+        Switch auto = new Switch(this); auto.setText("Offer an icon when a new app is installed"); auto.setTextColor(fg); auto.setTextSize(15);
+        auto.setChecked(Cfg.p(this).getBoolean(AppSync.PREF_AUTO, true));
+        auto.setOnCheckedChangeListener((x, on) -> Cfg.p(this).edit().putBoolean(AppSync.PREF_AUTO, on).apply());
+        c2.addView(auto, lp(-1, -2, 0, dp(10), 0, 0));
+    }
+
+    /** Server apps as an icon grid (4 per row). */
+    void loadApps(LinearLayout grid, int max) {
+        final String hst = Cfg.live(this);
+        new Thread(() -> {
+            String js = Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/apps", 5000);
+            if (js == null) { h.post(() -> { grid.removeAllViews(); grid.addView(label("Server not reachable right now.", 14, dim)); }); return; }
+            try {
+                JSONArray a = new JSONArray(js);
+                List<String[]> apps = new ArrayList<>();
+                for (int i = 0; i < a.length() && apps.size() < max; i++) apps.add(new String[]{a.getJSONObject(i).getString("pkg"), a.getJSONObject(i).getString("name")});
+                List<Bitmap> icons = new ArrayList<>();
+                for (String[] ap : apps) { Bitmap bm = Cfg.cachedIcon(this, ap[0]); if (bm == null) bm = Cfg.fetchIcon(this, ap[0]); icons.add(bm); }
+                h.post(() -> {
+                    grid.removeAllViews();
+                    LinearLayout row = null;
+                    for (int i = 0; i < apps.size(); i++) {
+                        if (i % 4 == 0) { row = new LinearLayout(this); grid.addView(row); }
+                        final String[] ap = apps.get(i);
+                        LinearLayout cell = new LinearLayout(this); cell.setOrientation(LinearLayout.VERTICAL); cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                        cell.setPadding(0, dp(10), 0, dp(6));
+                        ImageView iv = new ImageView(this);
+                        if (icons.get(i) != null) iv.setImageBitmap(icons.get(i)); else iv.setImageResource(android.R.drawable.sym_def_app_icon);
+                        cell.addView(iv, new LinearLayout.LayoutParams(dp(52), dp(52)));
+                        TextView n = label(ap[1], 12, fg); n.setGravity(Gravity.CENTER); n.setMaxLines(1); n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        n.setPadding(dp(2), dp(6), dp(2), 0); cell.addView(n);
+                        cell.setOnClickListener(v -> startActivity(new Intent("com.vmdroid.nav.LAUNCH").setClass(this, Launch.class).putExtra("pkg", ap[0])));
+                        cell.setOnLongClickListener(v -> { appMenu(ap[0], ap[1]); return true; });
+                        row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+                    }
+                    if (row != null) for (int k = row.getChildCount(); k < 4; k++) row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+                    if (apps.isEmpty()) grid.addView(label("No apps yet.", 14, dim));
+                });
+            } catch (Exception e) { h.post(() -> say("✗ " + e)); }
+        }).start();
+    }
+
+    void appMenu(String pkg, String name) {
+        List<String> items = new ArrayList<>();
+        items.add("Add icon to home screen");
+        if (Cfg.merged()) items.add("Quality for this app");
+        new AlertDialog.Builder(this).setTitle(name).setItems(items.toArray(new String[0]), (d, w) -> {
+            if (w == 0) new Thread(() -> {
+                ShortcutInfo si = AppSync.shortcut(this, Cfg.live(this), pkg, name);
+                h.post(() -> { try { getSystemService(ShortcutManager.class).requestPinShortcut(si, null); } catch (Exception ignored) {} });
+            }).start();
+            else {
+                String[] opts = new String[Preset.ALL.length + 1]; opts[0] = "Same as this device";
+                for (int i = 0; i < Preset.ALL.length; i++) opts[i + 1] = Preset.ALL[i].name + " · " + Preset.ALL[i].fps + " fps, " + Preset.ALL[i].mbps + " Mbit/s";
+                new AlertDialog.Builder(this).setTitle(name).setItems(opts, (d2, o) -> {
+                    Cfg.p(this).edit().putString("preset_app_" + pkg, o == 0 ? "" : Preset.ALL[o - 1].key).apply(); toast("Saved");
+                }).show();
+            }
+        }).show();
+    }
+
+    // ------------------------------------------------------------------ installing apps
+    static final int PICK_APK = 41;
+    void installMenu() {
+        new AlertDialog.Builder(this).setTitle("Install on the server").setItems(new String[]{
+                "Choose an APK file on this device", "Copy an app installed on this device", "Play Store link or app name"}, (d, w) -> {
+            if (w == 0) {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/vnd.android.package-archive", "application/octet-stream"})
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                startActivityForResult(i, PICK_APK);
+            } else if (w == 1) copyApp();
+            else storeLink();
+        }).show();
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        if (req != PICK_APK || res != RESULT_OK || data == null) return;
+        final List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        say("Sending to your server…");
+        new Thread(() -> { String r = ServerInstall.upload(getApplicationContext(), uris, null, "App"); say(r); }).start();
+    }
+
+    void storeLink() {
+        EditText e = new EditText(this); e.setHint("Play Store link, package name, or app name"); e.setSingleLine();
+        String clip = "";
+        try { clip = String.valueOf(((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).getPrimaryClip().getItemAt(0).getText()); } catch (Exception ignored) {}
+        if (clip.contains("play.google.com")) e.setText(clip);
+        FrameLayout f = new FrameLayout(this); f.setPadding(dp(20), dp(8), dp(20), 0); f.addView(e);
+        new AlertDialog.Builder(this).setTitle("Open in the server's Play Store").setView(f).setPositiveButton("Open", (d, w) -> {
+            String t = e.getText().toString().trim();
+            if (t.isEmpty()) return;
+            if (!t.contains("id=") && !t.matches("[a-zA-Z][\\w]*(\\.[\\w]+)+")) t = "search:" + t;
+            ServerInstall.openStore(this, t);
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    // ------------------------------------------------------------------ Server
+    void buildServer(LinearLayout l) {
+        serverTiles = label("Checking…", 13, fg); serverTiles.setTypeface(Typeface.MONOSPACE);
+        LinearLayout c = cardBox(l, "Health"); c.addView(serverTiles);
+        admin("diag", t -> serverTiles.setText(t));
+        row(c, secondary("Refresh", v -> admin("diag", t -> serverTiles.setText(t))), secondary("Logs", v -> admin("logs", t -> showText("Logs", t))));
+        LinearLayout r = cardBox(l, "Restart");
+        row(r, secondary("Streaming", v -> confirmAdmin("restart_stream", "Restart the streaming service? Open streams stop.")),
+                secondary("Android", v -> confirmAdmin("restart_android", "Restart the server's Android? Takes about a minute.")));
+        r.addView(secondary("Reboot the server", v -> confirmAdmin("reboot", "Reboot the server container? Takes about 2 minutes.")));
+        LinearLayout t = cardBox(l, "Terminal");
+        t.addView(label("Run commands on the server or inside its Android, right here.", 13, dim));
+        final TextView out = label("", 12, fg); out.setTypeface(Typeface.MONOSPACE); out.setTextIsSelectable(true);
+        out.setBackgroundColor(Color.rgb(12, 12, 16)); out.setTextColor(Color.rgb(170, 230, 170)); out.setPadding(dp(10), dp(10), dp(10), dp(10));
+        out.setMinHeight(dp(160));
+        final RadioGroup target = new RadioGroup(this); target.setOrientation(LinearLayout.HORIZONTAL);
+        RadioButton rs = new RadioButton(this); rs.setText("Server"); rs.setTextColor(fg); rs.setId(View.generateViewId());
+        RadioButton ra = new RadioButton(this); ra.setText("Android"); ra.setTextColor(fg); ra.setId(View.generateViewId());
+        target.addView(rs); target.addView(ra); target.check(rs.getId()); t.addView(target);
+        final EditText cmd = new EditText(this); cmd.setHint("e.g. uptime, df -h, waydroid status"); cmd.setSingleLine(); cmd.setTextColor(fg); cmd.setHintTextColor(dim);
+        cmd.setTypeface(Typeface.MONOSPACE); cmd.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        Runnable run = () -> {
+            String c0 = cmd.getText().toString().trim(); if (c0.isEmpty()) return;
+            out.append((out.length() > 0 ? "\n" : "") + (target.getCheckedRadioButtonId() == ra.getId() ? "android$ " : "server# ") + c0 + "\n");
+            cmd.setText("");
+            adminShell(c0, target.getCheckedRadioButtonId() == ra.getId() ? "android" : "server", res -> out.append(res));
+        };
+        cmd.setOnEditorActionListener((v, a, e) -> { run.run(); return true; });
+        t.addView(cmd); t.addView(secondary("Run", v -> run.run()));
+        t.addView(out, lp(-1, -2, 0, dp(8), 0, 0));
+        LinearLayout w = cardBox(l, "Web");
+        w.addView(secondary("Sunshine settings page", v -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + Cfg.live(this) + ":47990")))));
+    }
+
+    // ------------------------------------------------------------------ Settings
+    void buildSettings(LinearLayout l) {
+        LinearLayout q = cardBox(l, "Stream quality");
+        Preset cur = Preset.get(Cfg.p(this).getString("preset", Preset.suggested(this)));
+        q.addView(label("Now: " + cur.name + " · " + cur.resolution(this) + ", " + cur.fps + " fps, " + cur.mbps + " Mbit/s", 14, dim));
+        q.addView(secondary("Change quality", v -> choosePreset()));
+        if (Cfg.merged()) q.addView(secondary("Quality per app", v -> perAppQuality()));
+
+        LinearLayout f = cardBox(l, "This device");
+        sLink = label("", 13, dim); f.addView(sLink);
+        featureBox = new LinearLayout(this); featureBox.setOrientation(LinearLayout.VERTICAL); f.addView(featureBox);
+        for (String[] ft : FEATURES) {
+            Switch sw = new Switch(this); sw.setText(ft[1]); sw.setTextColor(fg); sw.setTextSize(16); sw.setTag(ft[0]); sw.setPadding(0, dp(12), 0, 0);
+            sw.setOnCheckedChangeListener((x, on) -> { if (x.isPressed()) { LinkService.setFeature(ft[0], on); if (on && (ft[0].equals("notifications") || ft[0].equals("mic"))) askPerms(); } });
+            featureBox.addView(sw); featureBox.addView(label(ft[2], 12, dim));
+        }
+        linkStatus();
+
+        LinearLayout v = cardBox(l, "Server's Android");
+        vmBox = new LinearLayout(this); vmBox.setOrientation(LinearLayout.VERTICAL); v.addView(vmBox);
+        vmBox.addView(label("Loading…", 13, dim));
+        loadVmSettings();
+
+        LinearLayout a = cardBox(l, "Advanced");
+        reparent(host, a); reparent(remote, a); reparent(user, a); reparent(pass, a);
+        row(a, secondary("Find server", x -> discover()), secondary("Save & test", x -> test()));
+        row(a, secondary("Pair again", x -> pair()), secondary("Accessibility", x -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        row(a, secondary("Permissions", x -> askPerms()), secondary("Run setup again", x -> { Cfg.p(this).edit().putBoolean("setup_done", false).apply(); showSetup(); }));
+        int[] s = Cfg.screen(this);
+        a.addView(label("Screen " + s[0] + "×" + s[1] + " @ " + s[2] + " dpi · " + Cfg.deviceName() + " · id " + Cfg.deviceId(this) + " · VMDroid " + BuildConfigVer.NAME, 12, dim));
+    }
+
+    void buildAdvancedFields() {
+        host = edit("Server address (home Wi-Fi)", Cfg.host(this), InputType.TYPE_CLASS_TEXT);
+        remote = edit("Away-from-home address (Tailscale)", Cfg.remoteHost(this), InputType.TYPE_CLASS_TEXT);
+        user = edit("Sunshine username (only if asked)", Cfg.p(this).getString("user", ""), InputType.TYPE_CLASS_TEXT);
+        pass = edit("Sunshine password", Cfg.p(this).getString("pass", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    }
+
+    void loadVmSettings() {
+        admin("settings_get", null, r -> {
+            vm = r.optJSONObject("settings");
+            if (vmBox == null || vm == null) return;
+            vmBox.removeAllViews();
+            vmSwitch("android.dark", "Dark mode", "The server's Android in dark theme");
+            vmSwitch("android.stay_awake", "Stay awake", "The server's screen never turns off");
+            vmChoice("android.font_scale", "Text size", new String[]{"Small", "Normal", "Large", "Larger"}, new Object[]{0.85, 1.0, 1.15, 1.3});
+            vmChoice("android.animations", "Animations", new String[]{"Off (fastest)", "Fast", "Normal"}, new Object[]{0.0, 0.5, 1.0});
+            int max = vm.optInt("android.media_volume_max", 15);
+            vmChoice("android.media_volume", "Media volume", new String[]{"25 %", "50 %", "75 %", "100 %"}, new Object[]{max / 4, max / 2, max * 3 / 4, max});
+            vmChoice("stream.codec", "Video codec", new String[]{"HEVC (sharper)", "H.264 (older devices)"}, new Object[]{"hevc", "h264"});
+            vmChoice("stream.fec", "Error correction", new String[]{"Low 10 % (more picture)", "Normal 20 %", "High 35 % (bad Wi-Fi)"}, new Object[]{10, 20, 35});
+            vmChoice("server.nav", "Navigation bar", new String[]{"Automatic", "Always buttons", "Never"}, new Object[]{"auto", "buttons", "none"});
+            vmSwitch("server.session_reset", "Fresh start per device", "End a stream's session when it closes, so each device gets its own size");
+            vmSwitch("server.require_approval", "Ask before new devices pair", "Off: devices on your network or Tailscale pair by themselves");
+            vmBox.addView(label("Codec and error-correction changes apply when no one is streaming.", 12, dim));
+        });
+    }
+    void vmSwitch(String key, String title, String desc) {
+        Switch sw = new Switch(this); sw.setText(title); sw.setTextColor(fg); sw.setTextSize(16); sw.setPadding(0, dp(12), 0, 0);
+        sw.setChecked(vm.optBoolean(key));
+        sw.setOnCheckedChangeListener((x, on) -> { if (x.isPressed()) setVm(key, on); });
+        vmBox.addView(sw); vmBox.addView(label(desc, 12, dim));
+    }
+    void vmChoice(String key, String title, String[] names, Object[] values) {
+        int sel = -1; Object curV = vm.opt(key);
+        for (int i = 0; i < values.length; i++) if (curV != null && String.valueOf(values[i]).equals(String.valueOf(curV))) sel = i;
+        if (sel < 0 && curV instanceof Number) {        // nearest for numeric settings
+            double best = Double.MAX_VALUE; for (int i = 0; i < values.length; i++) { double dd = Math.abs(((Number) values[i]).doubleValue() - ((Number) curV).doubleValue()); if (dd < best) { best = dd; sel = i; } }
+        }
+        final int s0 = sel;
+        TextView t = label(title + (sel >= 0 ? "  ·  " + names[sel] : ""), 16, fg); t.setPadding(0, dp(14), 0, dp(2));
+        t.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(names, s0, (d, w) -> {
+            d.dismiss(); setVm(key, values[w]); t.setText(title + "  ·  " + names[w]);
+        }).show());
+        vmBox.addView(t);
+    }
+    void setVm(String key, Object value) {
+        try { admin("settings_set", new JSONObject().put("key", key).put("value", value), r -> say(r.optBoolean("ok") ? "✓ Saved" : "✗ " + r.optString("error"))); } catch (Exception ignored) {}
+    }
+
+    // ------------------------------------------------------------------ server calls
+    interface Txt { void on(String t); }
+    interface Js { void on(JSONObject o); }
+    void confirmAdmin(String action, String q) {
+        new AlertDialog.Builder(this).setMessage(q).setPositiveButton("Yes", (d, w) -> admin(action, t -> say(t))).setNegativeButton("Cancel", null).show();
+    }
+    void admin(String action, Txt cb) { admin(action, null, r -> cb.on(r.optBoolean("ok") ? r.optString("text") : "✗ " + r.optString("error"))); }
+    void adminShell(String cmd, String target, Txt cb) {
+        try { admin("shell", new JSONObject().put("cmd", cmd).put("target", target), r -> cb.on(r.optBoolean("ok") ? r.optString("text") : "✗ " + r.optString("error"))); } catch (Exception ignored) {}
+    }
+    void admin(String action, JSONObject extra, Js cb) {
+        new Thread(() -> {
+            JSONObject r;
+            try {
+                java.net.HttpURLConnection hc = (java.net.HttpURLConnection) new java.net.URL("http://" + Cfg.live(this) + ":" + Cfg.HTTP_PORT + "/admin").openConnection();
+                hc.setConnectTimeout(3000); hc.setReadTimeout(70000); hc.setDoOutput(true); hc.setRequestProperty("Content-Type", "application/json");
+                JSONObject o = extra != null ? extra : new JSONObject();
+                o.put("action", action).put("id", Cfg.deviceId(this)).put("token", Cfg.p(this).getString("token", ""));
+                try (OutputStream os = hc.getOutputStream()) { os.write(o.toString().getBytes()); }
+                r = new JSONObject(new String(Cfg.readAll(hc.getInputStream())));
+            } catch (Exception e) { r = new JSONObject(); try { r.put("ok", false).put("error", "server not reachable"); } catch (Exception ignored) {} }
+            final JSONObject fr = r;
+            h.post(() -> cb.on(fr));
+        }).start();
+    }
+    void showText(String title, String text) {
+        TextView tv = label(text, 11, fg); tv.setTypeface(Typeface.MONOSPACE); tv.setTextIsSelectable(true); tv.setPadding(dp(18), dp(12), dp(18), dp(12));
+        ScrollView sv = new ScrollView(this); sv.addView(tv);
+        new AlertDialog.Builder(this).setTitle(title).setView(sv).setPositiveButton("OK", null).show();
     }
 
     void choosePreset() {
-        if (KeyService.instance == null) { toast("Turn on VMDroid in Accessibility first"); return; }
+        if (!Cfg.merged() && KeyService.instance == null) { toast("Turn on VMDroid in Accessibility first"); return; }
         String cur = Cfg.p(this).getString("preset", Preset.suggested(this)), sug = Preset.suggested(this);
         String[] names = new String[Preset.ALL.length]; int sel = 0;
         for (int i = 0; i < names.length; i++) {
@@ -268,99 +533,22 @@ public class Main extends Activity {
             if (p.key.equals(cur)) sel = i;
         }
         final int[] pick = {sel};
-        new AlertDialog.Builder(this).setTitle("Stream quality")
-                .setSingleChoiceItems(names, sel, (d, w) -> pick[0] = w)
+        new AlertDialog.Builder(this).setTitle("Stream quality").setSingleChoiceItems(names, sel, (d, w) -> pick[0] = w)
                 .setPositiveButton("Apply", (d, w) -> {
                     LinkService.finishGame();
-                    if (KeyService.startApply(Preset.ALL[pick[0]])) say(Cfg.merged() ? KeyService.applyStatus : "Setting up Artemis… don't touch the screen for ~20 seconds.");
-                    else toast("Install Artemis and turn on Accessibility first");
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    void copyApp() {
-        android.content.pm.PackageManager pm = getPackageManager();
-        List<android.content.pm.ApplicationInfo> apps = new ArrayList<>();
-        for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0))
-            if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 && pm.getLaunchIntentForPackage(ai.packageName) != null
-                    && !ai.packageName.equals(getPackageName())) apps.add(ai);
-        java.util.Collections.sort(apps, (a, b) -> pm.getApplicationLabel(a).toString().compareToIgnoreCase(pm.getApplicationLabel(b).toString()));
-        String[] names = new String[apps.size()];
-        for (int i = 0; i < names.length; i++) names[i] = pm.getApplicationLabel(apps.get(i)).toString();
-        new AlertDialog.Builder(this).setTitle("Copy to the server").setItems(names, (d, w) -> {
-            say("Sending " + names[w] + " to your server…");
-            new Thread(() -> { ServerInstall.copyInstalled(getApplicationContext(), apps.get(w), names[w]); say("Done: check the notification"); }).start();
-        }).show();
-    }
-
-    void confirmAdmin(String action, String q) {
-        new AlertDialog.Builder(this).setMessage(q).setPositiveButton("Yes", (d, w) -> admin(action)).setNegativeButton("Cancel", null).show();
-    }
-
-    void admin(String action) {
-        say("Asking the server…");
-        new Thread(() -> {
-            String res = null;
-            try {
-                java.net.HttpURLConnection hc = (java.net.HttpURLConnection) new java.net.URL("http://" + Cfg.live(this) + ":" + Cfg.HTTP_PORT + "/admin").openConnection();
-                hc.setConnectTimeout(3000); hc.setReadTimeout(70000); hc.setDoOutput(true); hc.setRequestProperty("Content-Type", "application/json");
-                JSONObject o = new JSONObject().put("action", action).put("id", Cfg.deviceId(this)).put("token", Cfg.p(this).getString("token", ""));
-                try (OutputStream os = hc.getOutputStream()) { os.write(o.toString().getBytes()); }
-                JSONObject r = new JSONObject(new String(Cfg.readAll(hc.getInputStream())));
-                res = r.optBoolean("ok") ? r.optString("text") : "Refused: " + r.optString("error");
-            } catch (Exception e) { res = "Server not reachable: " + e.getMessage(); }
-            final String text = res;
-            h.post(() -> {
-                say("");
-                TextView tv = label(text, 12, fg); tv.setTypeface(Typeface.MONOSPACE); tv.setTextIsSelectable(true); tv.setPadding(dp(18), dp(12), dp(18), dp(12));
-                ScrollView sv = new ScrollView(this); sv.addView(tv);
-                new AlertDialog.Builder(this).setTitle(action.replace('_', ' ')).setView(sv).setPositiveButton("OK", null).show();
-            });
-        }).start();
-    }
-
-    void openSsh() {
-        String uri = "ssh://root@" + Cfg.live(this);
-        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri))); }
-        catch (Exception e) {
-            ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("ssh", "ssh root@" + Cfg.live(this)));
-            new AlertDialog.Builder(this).setTitle("SSH").setMessage("No SSH app found. Copied: ssh root@" + Cfg.live(this)
-                    + "\n\nInstall an SSH app (Termux, JuiceSSH, ConnectBot) and paste it there. The server's container accepts the root password or your SSH key.")
-                    .setPositiveButton("OK", null).show();
-        }
-    }
-
-    void perAppQuality() {
-        final String hst = Cfg.live(this);
-        new Thread(() -> {
-            String body = Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/apps", 5000);
-            if (body == null) { say("Server not reachable"); return; }
-            try {
-                JSONArray a = new JSONArray(body);
-                String[] names = new String[a.length()], pkgs = new String[a.length()];
-                for (int i = 0; i < a.length(); i++) {
-                    pkgs[i] = a.getJSONObject(i).getString("pkg");
-                    String k = Cfg.p(this).getString("preset_app_" + pkgs[i], "");
-                    names[i] = a.getJSONObject(i).getString("name") + (k.isEmpty() ? "" : "  ·  " + Preset.get(k).name);
-                }
-                h.post(() -> new AlertDialog.Builder(this).setTitle("Pick an app").setItems(names, (d, w) -> {
-                    String[] opts = new String[Preset.ALL.length + 1]; opts[0] = "Same as this device";
-                    for (int i = 0; i < Preset.ALL.length; i++) opts[i + 1] = Preset.ALL[i].name + " · " + Preset.ALL[i].fps + " fps, " + Preset.ALL[i].mbps + " Mbit/s";
-                    new AlertDialog.Builder(this).setTitle(names[w].split("  ·  ")[0]).setItems(opts, (d2, o) -> {
-                        Cfg.p(this).edit().putString("preset_app_" + pkgs[w], o == 0 ? "" : Preset.ALL[o - 1].key).apply();
-                        toast("Saved");
-                    }).show();
-                }).show());
-            } catch (Exception e) { say("Bad app list"); }
-        }).start();
+                    if (KeyService.startApply(Preset.ALL[pick[0]]) || Cfg.merged()) {
+                        if (Cfg.merged()) { Preset.ALL[pick[0]].writeDirect(this); Cfg.p(this).edit().putString("preset", Preset.ALL[pick[0]].key).apply(); }
+                        say(Cfg.merged() ? "✓ " + Preset.ALL[pick[0]].name + " applied" : "Setting up the streaming app… don't touch the screen for ~20 seconds.");
+                        if (setupDone()) h.postDelayed(() -> showTab(tab), 300);
+                    } else toast("Turn on Accessibility first");
+                }).setNegativeButton("Cancel", null).show();
     }
 
     void linkStatus() {
         if (sLink == null) return;
-        sLink.setText(LinkService.connected ? "Connected to " + LinkService.liveHost + (LinkService.rtt >= 0 ? " · " + LinkService.rtt + " ms" : "")
-                : Cfg.host(this).isEmpty() ? "Not set up yet" : "Connecting to the server…");
+        sLink.setText(LinkService.connected ? "Connected to " + LinkService.liveHost + (LinkService.rtt >= 0 ? " · " + LinkService.rtt + " ms" : "") : "Connecting to the server…");
         LinkService ls = LinkService.inst;
-        for (int i = 0; i < featureBox.getChildCount(); i++) {
+        for (int i = 0; featureBox != null && i < featureBox.getChildCount(); i++) {
             View v = featureBox.getChildAt(i);
             if (v instanceof Switch && ls != null) {
                 Switch sw = (Switch) v; String k = (String) sw.getTag();
@@ -372,9 +560,7 @@ public class Main extends Activity {
     }
 
     void save() {
-        if (host == null) return;
-        Cfg.p(this).edit().putString("host", host.getText().toString().trim())
-                .putString("host_remote", remote.getText().toString().trim())
+        Cfg.p(this).edit().putString("host", host.getText().toString().trim()).putString("host_remote", remote.getText().toString().trim())
                 .putString("user", user.getText().toString()).putString("pass", pass.getText().toString()).apply();
     }
 
@@ -395,7 +581,6 @@ public class Main extends Activity {
         }).start();
     }
 
-    /** Find the server: on this Wi-Fi, and over Tailscale (the server is "vmdroid" on your tailnet), so setup works away from home too. */
     void discover() {
         say("Looking for your server (home Wi-Fi and Tailscale)…");
         new Thread(() -> {
@@ -553,6 +738,49 @@ public class Main extends Activity {
         if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
         requestPermissions(want.toArray(new String[0]), 3);
     }
+
+    void askMic() { if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 4); }
+
+    void copyApp() {
+        android.content.pm.PackageManager pm = getPackageManager();
+        List<android.content.pm.ApplicationInfo> apps = new ArrayList<>();
+        for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0))
+            if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 && pm.getLaunchIntentForPackage(ai.packageName) != null
+                    && !ai.packageName.equals(getPackageName())) apps.add(ai);
+        java.util.Collections.sort(apps, (a, b) -> pm.getApplicationLabel(a).toString().compareToIgnoreCase(pm.getApplicationLabel(b).toString()));
+        String[] names = new String[apps.size()];
+        for (int i = 0; i < names.length; i++) names[i] = pm.getApplicationLabel(apps.get(i)).toString();
+        new AlertDialog.Builder(this).setTitle("Copy to the server").setItems(names, (d, w) -> {
+            say("Sending " + names[w] + " to your server…");
+            new Thread(() -> { ServerInstall.copyInstalled(getApplicationContext(), apps.get(w), names[w]); say("Done: check the notification"); }).start();
+        }).show();
+    }
+
+    void perAppQuality() {
+        final String hst = Cfg.live(this);
+        new Thread(() -> {
+            String body = Cfg.getStr("http://" + hst + ":" + Cfg.HTTP_PORT + "/apps", 5000);
+            if (body == null) { say("Server not reachable"); return; }
+            try {
+                JSONArray a = new JSONArray(body);
+                String[] names = new String[a.length()], pkgs = new String[a.length()];
+                for (int i = 0; i < a.length(); i++) {
+                    pkgs[i] = a.getJSONObject(i).getString("pkg");
+                    String k = Cfg.p(this).getString("preset_app_" + pkgs[i], "");
+                    names[i] = a.getJSONObject(i).getString("name") + (k.isEmpty() ? "" : "  ·  " + Preset.get(k).name);
+                }
+                h.post(() -> new AlertDialog.Builder(this).setTitle("Pick an app").setItems(names, (d, w) -> {
+                    String[] opts = new String[Preset.ALL.length + 1]; opts[0] = "Same as this device";
+                    for (int i = 0; i < Preset.ALL.length; i++) opts[i + 1] = Preset.ALL[i].name + " · " + Preset.ALL[i].fps + " fps, " + Preset.ALL[i].mbps + " Mbit/s";
+                    new AlertDialog.Builder(this).setTitle(names[w].split("  ·  ")[0]).setItems(opts, (d2, o) -> {
+                        Cfg.p(this).edit().putString("preset_app_" + pkgs[w], o == 0 ? "" : Preset.ALL[o - 1].key).apply();
+                        toast("Saved");
+                    }).show();
+                }).show());
+            } catch (Exception e) { say("Bad app list"); }
+        }).start();
+    }
+
     // ------------------------------------------------------------------ ui helpers
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     void say(String s) { h.post(() -> status.setText(s)); }
@@ -575,8 +803,8 @@ public class Main extends Activity {
         b.setBackground(g); b.setStateListAnimator(null); return b;
     }
     Button secondary(String s, View.OnClickListener c) { Button b = secondary(s); b.setOnClickListener(c); return b; }
-    EditText edit(LinearLayout l, String hint, String val, int type) {
-        EditText e = new EditText(this); e.setHint(hint); e.setText(val); e.setInputType(type); e.setSingleLine(); e.setTextColor(fg); e.setHintTextColor(dim); l.addView(e); return e;
+    EditText edit(String hint, String val, int type) {
+        EditText e = new EditText(this); e.setHint(hint); e.setText(val); e.setInputType(type); e.setSingleLine(); e.setTextColor(fg); e.setHintTextColor(dim); return e;
     }
     void row(LinearLayout l, View... vs) {
         LinearLayout r = new LinearLayout(this);

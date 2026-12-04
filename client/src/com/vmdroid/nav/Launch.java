@@ -19,6 +19,18 @@ public class Launch extends Activity {
         }
         final String pkg = getIntent().getStringExtra("pkg");
         if (pkg != null) Cfg.p(this).edit().putString("last_pkg", pkg).apply();
+        if (!Cfg.p(this).getBoolean("paired", false) && Cfg.merged()) {
+            // one app, not paired yet: pair silently, then open the app
+            Toast.makeText(this, "Pairing with your server…", Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                String err = Cfg.directPair(this);
+                runOnUiThread(() -> {
+                    if (err != null) { Toast.makeText(this, "Pairing failed: " + err, Toast.LENGTH_LONG).show(); finish(); }
+                    else startActivity(new Intent(getIntent()).setClass(this, Launch.class)); finish();
+                });
+            }).start();
+            return;
+        }
         if (!Cfg.p(this).getBoolean("paired", false) && KeyService.instance != null && Cfg.artemisPkg(this) != null) {
             // not paired yet: pair first (automatic on the home network), then this app opens by itself
             Cfg.p(this).edit().putString("pending_pkg", pkg == null ? "" : pkg).apply();
@@ -35,7 +47,9 @@ public class Launch extends Activity {
         }
         new Thread(() -> {
             int[] s = Cfg.screen(this);
-            String r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2], 8000);
+            // the stream size this launch will ask for, so the server can end a session that has a different size
+            String want = (Cfg.merged() || !Cfg.p(this).getString("preset", "").isEmpty()) ? Preset.forApp(this, getIntent().getStringExtra("pkg")).resolution(this).replace("x", " ") : "";
+            String r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2] + (want.isEmpty() ? "" : " " + want), 8000);
             if (r == null && !Cfg.p(this).getString("wol_mac", "").isEmpty()) {
                 // server asleep or off: wake it and give it time to come up
                 runOnUiThread(() -> Toast.makeText(this, "Waking your server…", Toast.LENGTH_LONG).show());

@@ -165,7 +165,10 @@ public class Main extends Activity {
     }
     int current() { for (int i = 0; i < S_DONE; i++) if (!done(i)) return i; return S_DONE; }
 
+    boolean autoPaired = false;
     void refresh() {
+        // one app: pair silently as soon as the server is known; nothing to tap
+        if (Cfg.merged() && !autoPaired && done(S_SERVER) && !done(S_PAIR)) { autoPaired = true; pair(); }
         int cur = current();
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < S_DONE; i++) sb.append(done(i) ? "✓  " : i == cur ? "➜  " : "○  ").append(STEP_NAMES[i]).append(i < S_DONE - 1 ? "\n" : "");
@@ -187,7 +190,7 @@ public class Main extends Activity {
             case S_ACCESS: return new String[]{"Turn on VMDroid in Accessibility",
                     "Needed for Back / Home / Recents, the menu button, and to set up Artemis for you. Find 'VMDroid' in the list and turn it on."
                             + (Build.VERSION.SDK_INT >= 33 ? "\nIf the switch is greyed out: App info › ⋮ › 'Allow restricted settings', then try again." : ""), "Open Accessibility"};
-            case S_PAIR: return new String[]{"Pair with the server", "VMDroid confirms the pairing code for you. If another device is already set up, tap 'Allow' on it (or in VMDroid Hub).", "Pair now"};
+            case S_PAIR: return new String[]{"Pair with the server", Cfg.merged() ? "Happens by itself in the background." : "VMDroid confirms the pairing code for you.", "Pair now"};
             case S_QUALITY: return new String[]{"Pick stream quality", "VMDroid sets Artemis up for you. You can change this any time.", "Choose quality"};
             case S_APPS: return new String[]{"Add server apps", "Pick which server apps get an icon here.", "Choose apps"};
         }
@@ -223,13 +226,22 @@ public class Main extends Activity {
 
     void pair() {
         save();
+        if (Cfg.merged()) {                                   // one app: pair in the background, nothing to watch
+            say("Pairing with your server…");
+            new Thread(() -> {
+                String err = Cfg.directPair(this);
+                LinkService.setFeature("notifications", Cfg.p(this).getBoolean("want_notif", false));
+                say(err == null ? "✓ Paired" : "✗ Pairing failed: " + err);
+                h.post(this::refresh);
+            }).start();
+            return;
+        }
         String ml = Cfg.artemisPkg(this);
         if (ml == null) { toast("Install Artemis first"); return; }
         if (KeyService.instance == null) { toast("Turn on VMDroid in Accessibility first"); return; }
         KeyService.startPairing();
         Intent i = new Intent(); i.setComponent(new ComponentName(ml, "com.limelight.PcView")); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(i);
-        // apply the notification choice once the link is trusted
         h.postDelayed(() -> LinkService.setFeature("notifications", Cfg.p(this).getBoolean("want_notif", false)), 20000);
     }
 

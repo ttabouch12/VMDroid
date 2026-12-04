@@ -90,6 +90,7 @@ public class LinkService extends Service {
         orient = new Orient(this);
         if (orient.canDetectOrientation()) orient.enable();
         linkThread = new Thread(this::linkLoop, "vm-link"); linkThread.start();
+        if (Cfg.merged()) ((android.app.Application) getApplicationContext()).registerActivityLifecycleCallbacks(new StreamOrientation(this));
         new Thread(this::pingLoop, "vm-ping").start();
     }
 
@@ -291,9 +292,30 @@ public class LinkService extends Service {
         }
     }
 
+    /**
+     * One app: keep the stream screen fixed in the orientation it started in. The server's Android does the rotating;
+     * if the client rotated too, the picture would be turned twice (what went wrong on phones).
+     */
+    static final class StreamOrientation implements android.app.Application.ActivityLifecycleCallbacks {
+        final LinkService s; StreamOrientation(LinkService s) { this.s = s; }
+        public void onActivityResumed(android.app.Activity a) {
+            if (a.getClass().getName().equals("com.limelight.Game") && s.on("rotation"))
+                a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+        }
+        public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
+        public void onActivityStarted(android.app.Activity a) {}
+        public void onActivityPaused(android.app.Activity a) {}
+        public void onActivityStopped(android.app.Activity a) {}
+        public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
+        public void onActivityDestroyed(android.app.Activity a) {}
+    }
+
     // ------------------------------------------------------------------ rotation while streaming
     void onOrient(int deg) {
         if (deg == OrientationEventListener.ORIENTATION_UNKNOWN || !on("rotation")) return;
+        int[] sc = Cfg.screen(this);
+        // standalone on phones: Artemis turns its own screen there, so the server must not turn as well
+        if (!Cfg.merged() && Math.max(sc[0], sc[1]) / (float) Math.min(sc[0], sc[1]) > 1.5f) return;
         KeyService ks = KeyService.instance;
         if (ks == null || !ks.isStreaming()) { lastRot = -1; return; }
         int r = -1;

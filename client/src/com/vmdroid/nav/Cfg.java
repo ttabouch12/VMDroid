@@ -163,6 +163,40 @@ final class Cfg {
         return p != null && (p.startsWith("com.limelight") || (merged() && p.equals(c.getPackageName())));
     }
 
+    /** Ask the VMDroid server to confirm a pairing PIN and wait for the answer. null = confirmed, else the reason. */
+    static String confirmPin(Context c, String pin) {
+        String r = requestPair(c, pin);
+        String state = jsonStr(r, "state"), rid = jsonStr(r, "rid");
+        if (r == null) return "server not reachable";
+        if ("no_login".equals(state)) {
+            if (p(c).getString("user", "").isEmpty()) return "the server needs its Sunshine login once (VMDroid Hub › Set up easy pairing)";
+            return sendPin(c, pin, deviceName()) == 200 ? null : "server refused the PIN";
+        }
+        long end = System.currentTimeMillis() + 300_000;
+        while (System.currentTimeMillis() < end) {
+            String st = getStr("http://" + live(c) + ":" + HTTP_PORT + "/pair/status?rid=" + rid, 3000);
+            String s2 = jsonStr(st, "state");
+            if ("approved".equals(s2)) {
+                String tok = jsonStr(st, "token");
+                if (tok != null) p(c).edit().putString("token", tok).apply();
+                return null;
+            }
+            if (s2 != null && !"waiting".equals(s2)) return "pairing " + s2;
+            android.os.SystemClock.sleep(1000);
+        }
+        return "no answer from the server";
+    }
+
+    /** One-app build: pair silently through the streaming client's own code. Returns null when paired. */
+    static String directPair(Context c) {
+        try {
+            Object r = Class.forName("com.vmdroid.nav.DirectPair").getMethod("pair", Context.class, String.class, String.class)
+                    .invoke(null, c, live(c), p(c).getString("uuid", ""));
+            if (r == null) p(c).edit().putBoolean("paired", true).apply();
+            return (String) r;
+        } catch (Throwable t) { return "silent pairing unavailable (" + t.getClass().getSimpleName() + ")"; }
+    }
+
     static String artemisPkg(Context c) {
         if (merged()) return c.getPackageName();
         for (String pk : new String[]{"com.limelight.noir", "com.limelight"}) {

@@ -522,11 +522,21 @@ def sunshine_up():
         try: c = socket.create_connection(("127.0.0.1", 47989), timeout=0.5); c.close(); return True
         except Exception: time.sleep(0.25)
     return False
+def end_session():
+    """Close the running Sunshine session so the next launch starts fresh (new size, new density)."""
+    if sunshine_api("/api/apps/close", {}) == 200: log("closed running session"); time.sleep(1); return
+    subprocess.run(["systemctl", "restart", "sunshine-android"]); time.sleep(1.5); sunshine_up()
+
 def activate(parts, addr):
-    # ACTIVE <device-id> <width> <height> <dpi>
+    # ACTIVE <device-id> <width> <height> <dpi> [<stream-width> <stream-height>]
     try: dev = {"id": safe_id(parts[1]), "w": int(parts[2]), "h": int(parts[3]), "dpi": int(parts[4])}
     except Exception: return
+    want = (int(parts[5]), int(parts[6])) if len(parts) >= 7 and parts[5].isdigit() and parts[6].isdigit() else None
     old = active_id()
+    applied = jload(f"{STATE}/applied.json", {})
+    if want and old == dev["id"] and (applied.get("w"), applied.get("h")) != want:
+        # same device, different size (new preset, per-app quality): a resumed session would keep the old size
+        log("size change", applied.get("w"), applied.get("h"), "->", want); end_session()
     json.dump(dev, open(PROF, "w")); json.dump({"ts": time.time()}, open(f"{STATE}/active_ts.json", "w"))
     p = profile(dev["id"]); p.update({k: dev[k] for k in ("w", "h", "dpi")}); save_profile(p)
     if old and old != dev["id"]:

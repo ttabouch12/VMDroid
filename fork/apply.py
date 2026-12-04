@@ -42,8 +42,14 @@ def manifest(s):
     return s[:k] + "    <!-- VMDROID-HOOK: VMDroid components -->" + comps + "</application>" + s[k + len("</application>"):]
 edit("app/src/main/AndroidManifest.xml", manifest)
 
+# release builds shrink code: keep VMDroid's classes (some are reached by name, e.g. DirectPair)
+pro = os.path.join(app, "proguard-rules.pro")
+with open(pro, "a") as f: f.write("\n# VMDROID-HOOK\n-keep class com.vmdroid.** { *; }\n")
+
 # 3. VMDroid code and resources, copied in as they are
 shutil.copytree(os.path.join(cli, "src", "com", "vmdroid"), os.path.join(main, "java", "com", "vmdroid"), dirs_exist_ok=True)
+# one-app-only code that calls the streaming client directly (silent pairing)
+shutil.copytree(os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "com", "vmdroid"), os.path.join(main, "java", "com", "vmdroid"), dirs_exist_ok=True)
 for sub in ("drawable", "layout", "xml"):
     for f in os.listdir(os.path.join(cli, "res", sub)):
         os.makedirs(os.path.join(main, "res", sub), exist_ok=True)

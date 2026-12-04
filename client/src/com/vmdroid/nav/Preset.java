@@ -37,6 +37,11 @@ final class Preset {
                 .putString("frame_pacing", "balanced").putBoolean("checkbox_reduce_refresh_rate", true)
                 .putBoolean("checkbox_auto_invert_video_resolution", false).putBoolean("checkbox_auto_orientation", phone)
                 .commit();
+        try {   // what the streaming client will actually use
+            Object pc = Class.forName("com.limelight.preferences.PreferenceConfiguration").getMethod("readPreferences", Context.class).invoke(null, c);
+            android.util.Log.i("VMNav", "preset " + key + " wrote " + res + " -> client reads " + pc.getClass().getField("width").get(pc) + "x" + pc.getClass().getField("height").get(pc)
+                    + " @" + pc.getClass().getField("fps").get(pc) + " " + pc.getClass().getField("bitrate").get(pc) + "kbps");
+        } catch (Throwable t) { android.util.Log.i("VMNav", "preset " + key + " wrote " + res + " (" + t + ")"); }
     }
 
     /** The preset a server app should stream with: its own if set, else this device's default. */

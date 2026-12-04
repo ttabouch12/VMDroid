@@ -215,34 +215,10 @@ public class KeyService extends AccessibilityService {
 
     /** Ask the server to confirm the PIN. The first device is approved at once; later ones need a tap on a set-up device or in the Hub. */
     void serverPair(String pin) {
-        String r = Cfg.requestPair(this, pin);
-        String state = Cfg.jsonStr(r, "state"), rid = Cfg.jsonStr(r, "rid");
-        if ("no_login".equals(state) || r == null) {
-            if (Cfg.p(this).getString("user", "").isEmpty()) {
-                pairing = false; pairStatus = "The server doesn't know its Sunshine login yet. Enter it under 'Advanced' once."; toast(pairStatus); return;
-            }
-            int code = Cfg.sendPin(this, pin, Cfg.deviceName());
-            pairStatus = code == 200 ? "PIN accepted. Finishing pairing…" : ("Server refused the PIN (HTTP " + code + ")");
-            if (code != 200) { pairing = false; toast(pairStatus); }
-            return;
-        }
-        pairStatus = "Waiting for approval… Tap 'Allow' on a device that is already set up, or in VMDroid Hub.";
-        long end = System.currentTimeMillis() + 300_000;
-        while (System.currentTimeMillis() < end && pairing) {
-            android.os.SystemClock.sleep(1500);
-            String st = Cfg.getStr("http://" + Cfg.live(this) + ":" + Cfg.HTTP_PORT + "/pair/status?rid=" + rid, 3000);
-            String s2 = Cfg.jsonStr(st, "state");
-            if ("approved".equals(s2)) {
-                String tok = Cfg.jsonStr(st, "token");
-                if (tok != null) Cfg.p(this).edit().putString("token", tok).apply();
-                pairStatus = "Approved. Finishing pairing…"; return;
-            }
-            if ("denied".equals(s2) || "expired".equals(s2) || "error".equals(s2) || "unknown".equals(s2)) {
-                pairing = false; pairStatus = "Pairing " + s2 + (Cfg.jsonStr(st, "error") != null ? ": " + Cfg.jsonStr(st, "error") : "");
-                toast(pairStatus); return;
-            }
-        }
-        pairing = false; pairStatus = "No answer. Try again."; toast(pairStatus);
+        pairStatus = "Confirming the PIN with your server…";
+        String err = Cfg.confirmPin(this, pin);
+        if (err == null) { pairStatus = "Approved. Finishing pairing…"; return; }
+        pairing = false; pairStatus = "Pairing failed: " + err; toast(pairStatus);
     }
 
     /** Artemis says "PC not paired" (new app, reset server, lost certificate): pair again by itself, then open what was asked for. */
@@ -257,6 +233,18 @@ public class KeyService extends AccessibilityService {
         Log.i(TAG, "Artemis says not paired: pairing again");
         clickButton(root, "button1");
         Cfg.p(this).edit().putBoolean("paired", false).apply();
+        if (Cfg.merged()) {                                   // one app: re-pair silently and reopen what was tapped
+            final String pend = Cfg.p(this).getString("last_pkg", "");
+            toast("VMDroid: pairing with your server…");
+            new Thread(() -> {
+                String err = Cfg.directPair(this);
+                h.post(() -> {
+                    if (err != null) toast("VMDroid: pairing failed: " + err);
+                    else startActivity(new Intent("com.vmdroid.nav.LAUNCH").setClass(this, Launch.class).putExtra("pkg", pend).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                });
+            }).start();
+            return;
+        }
         if (Cfg.p(this).getString("pending_pkg", null) == null) Cfg.p(this).edit().putString("pending_pkg", Cfg.p(this).getString("last_pkg", "")).apply();
         startPairing(); toast("VMDroid: pairing with your server…");
         h.postDelayed(() -> {

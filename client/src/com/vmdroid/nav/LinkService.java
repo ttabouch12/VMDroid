@@ -299,16 +299,19 @@ public class LinkService extends Service {
     static final class StreamOrientation implements android.app.Application.ActivityLifecycleCallbacks {
         final LinkService s; StreamOrientation(LinkService s) { this.s = s; }
         public void onActivityResumed(android.app.Activity a) {
-            if (a.getClass().getName().equals("com.limelight.Game") && s.on("rotation"))
-                a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+            if (!a.getClass().getName().equals("com.limelight.Game")) return;
+            gameTask = a.getTaskId();
+            if (s.on("rotation")) a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+            Gestures.wrapBack(a);
         }
         public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
         public void onActivityStarted(android.app.Activity a) {}
         public void onActivityPaused(android.app.Activity a) {}
         public void onActivityStopped(android.app.Activity a) {}
         public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
-        public void onActivityDestroyed(android.app.Activity a) {}
+        public void onActivityDestroyed(android.app.Activity a) { if (a.getClass().getName().equals("com.limelight.Game")) gameTask = -1; }
     }
+    static volatile int gameTask = -1;
 
     // ------------------------------------------------------------------ rotation while streaming
     void onOrient(int deg) {

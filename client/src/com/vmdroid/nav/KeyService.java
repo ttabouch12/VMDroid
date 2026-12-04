@@ -50,6 +50,7 @@ public class KeyService extends AccessibilityService {
 
     /** Accessibility button: while streaming, open Artemis' own menu (disconnect, keyboard, stats…); otherwise go home. */
     void exitStream() {
+        Gestures.allowLocalBackUntil = android.os.SystemClock.uptimeMillis() + 800;   // let this Back reach Artemis (its menu)
         performGlobalAction(streaming() ? GLOBAL_ACTION_BACK : GLOBAL_ACTION_HOME);
     }
 
@@ -58,6 +59,8 @@ public class KeyService extends AccessibilityService {
 
     /** True when a Moonlight/Artemis stream window is the focused app window (ignores overlays such as the a11y button). */
     boolean isStreaming() { return streaming(); }
+    String homePkg;
+    String homePkg() { if (homePkg == null) homePkg = Gestures.homePackage(this); return homePkg; }
 
     /** View ids are "<package>:id/x"; inside the merged app they may still carry Artemis' "com.limelight" resource package. */
     static List<AccessibilityNodeInfo> byId(AccessibilityNodeInfo root, String pkg, String name) {
@@ -130,6 +133,7 @@ public class KeyService extends AccessibilityService {
             else if (!p.equals("android") && !p.equals("com.android.systemui") && !p.equals(getPackageName())) { fgPkg = p; fgClass = c; }
             boolean st = streaming();
             if (st && !wasStreaming) onStreamFocus();
+            if (!st && wasStreaming && p.equals(homePkg())) Gestures.onLeftStreamToHome(this);   // home swipe on gesture phones
             wasStreaming = st;
         }
         if (e.getPackageName() == null || !Cfg.isStreamPkg(this, e.getPackageName().toString())) return;

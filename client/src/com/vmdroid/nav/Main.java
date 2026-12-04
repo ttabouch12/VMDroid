@@ -134,6 +134,7 @@ public class Main extends Activity {
     @Override protected void onResume() {
         super.onResume(); refresh();
         if (!Cfg.host(this).isEmpty()) LinkService.start(this, true);
+        else if (!searched) { searched = true; discover(); }          // fresh install: look for the server straight away
         h.removeCallbacks(tick); h.postDelayed(tick, 1500);
         if (!pinQueue.isEmpty()) h.postDelayed(this::pinNext, 400);
     }
@@ -165,7 +166,7 @@ public class Main extends Activity {
     }
     int current() { for (int i = 0; i < S_DONE; i++) if (!done(i)) return i; return S_DONE; }
 
-    boolean autoPaired = false;
+    boolean autoPaired = false, searched = false;
     void refresh() {
         // one app: pair silently as soon as the server is known; nothing to tap
         if (Cfg.merged() && !autoPaired && done(S_SERVER) && !done(S_PAIR)) { autoPaired = true; pair(); }
@@ -321,6 +322,7 @@ public class Main extends Activity {
             if (si == null) { say("✗ No VMDroid server at " + hst); return; }
             try {
                 JSONObject o = new JSONObject(si);
+                if (o.optString("ts_ip").startsWith("100.")) Cfg.p(this).edit().putString("host_remote", o.optString("ts_ip")).apply();
                 Cfg.p(this).edit().putString("uuid", o.optString("uuid")).putString("hostname", o.optString("hostname"))
                         .putString("appid", o.optString("appid")).putString("appname", o.optString("appname", "Android")).apply();
                 say("✓ Connected to " + o.optString("hostname") + " (" + hst + ")");
@@ -328,23 +330,41 @@ public class Main extends Activity {
         }).start();
     }
 
+    /** Find the server: on this Wi-Fi, and over Tailscale (the server is "vmdroid" on your tailnet), so setup works away from home too. */
     void discover() {
-        say("Searching your network…");
+        say("Looking for your server (home Wi-Fi and Tailscale)…");
         new Thread(() -> {
-            int ip = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo().getIpAddress();
-            if (ip == 0) { say("✗ Not on Wi-Fi"); return; }
-            String base = (ip & 0xff) + "." + ((ip >> 8) & 0xff) + "." + ((ip >> 16) & 0xff) + ".";
             AtomicReference<String> found = new AtomicReference<>();
             ExecutorService ex = Executors.newFixedThreadPool(48);
-            for (int i = 1; i < 255; i++) {
-                final String cand = base + i;
-                ex.submit(() -> { if (found.get() == null && Cfg.getStr("http://" + cand + ":" + Cfg.HTTP_PORT + "/stream-info", 400) != null) found.compareAndSet(null, cand); });
+            // 1. Tailscale: MagicDNS name, then any remembered remote address
+            for (String name : new String[]{"vmdroid", Cfg.remoteHost(this)}) {
+                if (name.isEmpty()) continue;
+                ex.submit(() -> {
+                    try {
+                        String ipAddr = java.net.InetAddress.getByName(name).getHostAddress();
+                        if (Cfg.getStr("http://" + ipAddr + ":" + Cfg.HTTP_PORT + "/stream-info", 2500) != null) {
+                            Cfg.p(this).edit().putString("host_remote", ipAddr).apply();
+                            found.compareAndSet(null, "ts:" + ipAddr);
+                        }
+                    } catch (Exception ignored) {}
+                });
+            }
+            // 2. home Wi-Fi: scan the local subnet (wins over Tailscale when both answer)
+            int ip = 0;
+            try { ip = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo().getIpAddress(); } catch (Exception ignored) {}
+            if (ip != 0) {
+                String base = (ip & 0xff) + "." + ((ip >> 8) & 0xff) + "." + ((ip >> 16) & 0xff) + ".";
+                for (int i = 1; i < 255; i++) {
+                    final String cand = base + i;
+                    ex.submit(() -> { if (Cfg.getStr("http://" + cand + ":" + Cfg.HTTP_PORT + "/stream-info", 400) != null) found.set(cand); });
+                }
             }
             ex.shutdown();
             try { ex.awaitTermination(20, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
             String f = found.get();
-            if (f == null) { say("✗ No server found — type the address"); return; }
-            h.post(() -> { host.setText(f); test(); });
+            if (f == null) { say("✗ No server found. On mobile data, turn Tailscale on; or type the address under Advanced."); return; }
+            final String addr = f.startsWith("ts:") ? f.substring(3) : f;
+            h.post(() -> { host.setText(addr); test(); });
         }).start();
     }
 

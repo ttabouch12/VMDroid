@@ -455,7 +455,7 @@ def apps():
     return sorted(res, key=lambda a: a["name"].lower())
 APPID_FILE = f"{STATE}/appid"
 def stream_info():
-    info = {"appname": "Android", "appid": "1560383409"}
+    info = {"appname": "Android", "appid": "1560383409", "ts_ip": tailscale_ip()}
     try: info["appid"] = open(APPID_FILE).read().strip() or info["appid"]
     except Exception: pass
     try:

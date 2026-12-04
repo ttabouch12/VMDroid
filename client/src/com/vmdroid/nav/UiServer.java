@@ -30,7 +30,7 @@ final class UiServer {
     // services listed by diag, with friendly names
     static final String[][] SERVICES = {
             {"android-session", "Android session"}, {"sunshine-android", "Streaming (Sunshine)"}, {"navkeyd", "VMDroid service"},
-            {"touchproxy", "Touch input"}, {"waydroid-container", "Waydroid container"}, {"tailscaled", "Tailscale"}, {"ssh", "SSH"}};
+            {"touchproxy", "Touch input"}, {"waydroid-container", "Waydroid service"}, {"tailscaled", "Tailscale"}, {"ssh", "SSH"}};
     static final Pattern SVC = Pattern.compile("^([\\w@.-]+)(?:\\s+(\\S*))?\\s*$");
     static final Pattern STATS = Pattern.compile("CPU\\s+(\\S+)%\\s+RAM\\s+(\\d+)/(\\d+) MB\\s+(\\S+) °C");
     static final Pattern KV = Pattern.compile("^([A-Za-z][A-Za-z ]{0,30}):\\s*(.*)$");

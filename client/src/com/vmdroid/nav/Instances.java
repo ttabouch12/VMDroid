@@ -73,7 +73,7 @@ final class Instances {
         hint.setText("Incognito and Separate are always app only: Home and Recents stay inside the app until you disconnect.");
         col.addView(hint);
         final boolean[] done = {false};
-        AlertDialog dlg = new AlertDialog.Builder(a).setTitle(name == null || name.isEmpty() ? "Open app" : "Open " + name).setView(col)
+        AlertDialog dlg = new AlertDialog.Builder(a, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(name == null || name.isEmpty() ? "Open app" : "Open " + name).setView(col)
                 .setPositiveButton("Open", (di, w) -> {
                     done[0] = true;
                     int i = Math.max(0, Math.min(opts.length - 1, g.getCheckedRadioButtonId() - 1000));

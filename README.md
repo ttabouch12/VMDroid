@@ -11,6 +11,9 @@ at its native resolution.
 
 *Screenshots are from the server. The same Android resizes itself for each device that connects: 1152×1536 for the tablet, 1080×2340 for a phone.*
 
+**New here? Read the [step-by-step guide](docs/GUIDE.md)**: install, configure and maintain, with screenshots,
+plus [what's new](docs/GUIDE.md#whats-new).
+
 ## What you get
 
 - **App icons on the device's own home screen** that open straight into that app on the server
@@ -98,12 +101,12 @@ Measured on that setup:
 
 ### The bad
 
-- **LAN only for now.** Over the internet you'd need a VPN; built-in support is planned.
-- **One device at a time.** Picking up another device ends the stream on the first one.
+- **One stream at a time.** Picking up another device ends the stream on the first one.
 - **Play Integrity / DRM**: banking apps and some streaming apps refuse to run in Waydroid.
 - **ARM-only apps** run through libhoudini translation; most work, some games don't.
-- **No camera, microphone, vibration or sensors** from the device yet (planned).
+- **No camera or other sensors** from the device yet (battery, vibration, clipboard, mic and rotation work).
 - **Old SoCs** can't always decode the full native resolution at 60 fps; use 0.75× there (see the table above).
+- **Away from home** needs the Tailscale app on the device for now (a built-in tunnel is prototyped).
 - **Hardware**: built and tested on an Intel iGPU. AMD may work but is untested; NVIDIA isn't supported by Waydroid.
 
 ## Install the server (Proxmox)
@@ -200,7 +203,7 @@ device right away.
 | Tap a VMDroid icon | That app opens on the server and appears on this device. If another device was streaming, this one takes over. |
 | Back / Home / Recents | Act inside the server's Android |
 | Long-press Back / Home / Recents | Act on the device itself |
-| Accessibility button | Opens Artemis' menu (disconnect, keyboard, stats). Outside a stream it goes home. |
+| Floating ⋮ button (only while streaming) | App switcher: open apps, + Add app (Normal / Incognito / Separate), Stream menu |
 
 ### Away from home (Tailscale)
 

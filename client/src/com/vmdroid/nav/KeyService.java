@@ -42,10 +42,44 @@ public class KeyService extends AccessibilityService {
     @Override protected void onServiceConnected() {
         instance = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        // screenshots for the guide and bug reports: only the adb shell may ask (it holds DUMP, normal apps don't)
+        //   adb shell am broadcast -a com.vmdroid.nav.SHOT --es name home   ->  Android/data/<pkg>/files/shots/home.png
+        try {
+            android.content.IntentFilter f = new android.content.IntentFilter("com.vmdroid.nav.SHOT");
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(shotRx, f, android.Manifest.permission.DUMP, null, RECEIVER_EXPORTED);
+            else registerReceiver(shotRx, f, android.Manifest.permission.DUMP, null);
+        } catch (Exception e) { Log.w(TAG, "shot receiver: " + e); }
+    }
+    final ShotRx shotRx = new ShotRx(this);
+    static final class ShotRx extends android.content.BroadcastReceiver {
+        final KeyService s; ShotRx(KeyService s) { this.s = s; }
+        @Override public void onReceive(android.content.Context c, Intent i) {
+            String n = i.getStringExtra("name");
+            if (n == null || !n.matches("[\\w-]+") || Build.VERSION.SDK_INT < 30) return;
+            s.takeScreenshot(android.view.Display.DEFAULT_DISPLAY, s.getMainExecutor(), new ShotCb(s, n));
+        }
+    }
+    static final class ShotCb implements TakeScreenshotCallback {
+        final KeyService s; final String name; ShotCb(KeyService s, String n) { this.s = s; this.name = n; }
+        @Override public void onSuccess(ScreenshotResult r) {
+            new Thread(() -> {
+                try {
+                    android.graphics.Bitmap b = android.graphics.Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace())
+                            .copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                    java.io.File d = new java.io.File(s.getExternalFilesDir(null), "shots"); d.mkdirs();
+                    try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(d, name + ".png"))) {
+                        b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o);
+                    }
+                    r.getHardwareBuffer().close();
+                    Log.i(TAG, "shot saved " + name);
+                } catch (Exception e) { Log.w(TAG, "shot: " + e); }
+            }).start();
+        }
+        @Override public void onFailure(int code) { Log.w(TAG, "shot failed " + code); }
     }
 
     @Override public boolean onUnbind(Intent i) { removeFab(); instance = null; return super.onUnbind(i); }
-    @Override public void onDestroy() { removeFab(); if (instance == this) instance = null; super.onDestroy(); }
+    @Override public void onDestroy() { try { unregisterReceiver(shotRx); } catch (Exception ignored) {} removeFab(); if (instance == this) instance = null; super.onDestroy(); }
 
     /** Menu button: while streaming, open the streaming app's own menu (disconnect, keyboard, stats…); otherwise go home. */
     void exitStream() {

@@ -468,7 +468,8 @@ def admin(m):
                'echo "tailscale: $(tailscale ip -4 2>/dev/null || echo off)";'
                "echo; journalctl -u sunshine-android -n 300 --no-pager -o cat | grep -e 'CLIENT' -e 'Resolution' -e 'bitrate is' | grep -v 'is 1000000' | tail -4")
         t += f"\nCPU {st.get('cpu', '?')}%  RAM {st.get('ram_used_mb', 0)}/{st.get('ram_total_mb', 0)} MB  {st.get('temp_c', '?')} °C\n"
-        t += f"screen now: {st.get('applied', {}).get('w')}x{st.get('applied', {}).get('h')} @ {st.get('applied', {}).get('density')} dpi, nav bar: {nav_mode[0]}\n"
+        ap = jload(f"{STATE}/applied.json", {}); dens = re.findall(r"density: (\d+)", adb("wm density"))
+        t += f"screen now: {ap.get('w', '?')}x{ap.get('h', '?')} @ {dens[-1] if dens else '?'} dpi, nav bar: {nav_mode[0] or settings().get('nav', 'auto')}\n"
         t += "linked devices: " + ", ".join(links.keys()) + "\n"
         t += "Android adb: " + ("ok" if adb("echo ok").strip() == "ok" else "NOT reachable") + "\n"
         return {"ok": True, "text": t}

@@ -117,7 +117,11 @@ public class KeyService extends AccessibilityService {
     }
 
     // ---------------------------------------------------------------- pairing automation
-    static void startPairing() { pairing = true; pairStatus = "Opening Artemis…"; if (instance != null) instance.pinSent = false; }
+    static void startPairing() {
+        pairing = true; pairStatus = "Opening Artemis…";
+        KeyService k = instance;
+        if (k != null) { k.pinSent = false; k.pairStarted = System.currentTimeMillis(); k.h.removeCallbacks(k.pairTick); k.h.postDelayed(k.pairTick, 1200); }
+    }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         if (e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.getPackageName() != null) {
@@ -128,11 +132,30 @@ public class KeyService extends AccessibilityService {
             if (st && !wasStreaming) onStreamFocus();
             wasStreaming = st;
         }
-        if (!pairing || e.getPackageName() == null || !Cfg.isStreamPkg(this, e.getPackageName().toString())) return;
+        if (e.getPackageName() == null || !Cfg.isStreamPkg(this, e.getPackageName().toString())) return;
+        if (!pairing && applying == null) { notPairedCheck(); return; }
+        if (pairing) handlePairing();
+    }
+
+    /** Pairing runs on a timer as well as on screen events, so a screen that stops changing can't stall it. */
+    final Runnable pairTick = new PairTick(this);
+    static final class PairTick implements Runnable {
+        final KeyService s; PairTick(KeyService s) { this.s = s; }
+        public void run() {
+            if (!pairing) return;
+            if (System.currentTimeMillis() - s.pairStarted > 180_000) { pairing = false; pairStatus = "Pairing timed out. Tap 'Pair now' to try again."; s.toast(pairStatus); return; }
+            s.handlePairing(); s.h.postDelayed(this, 800);
+        }
+    }
+    long pairStarted;
+
+    String loggedStatus = "";
+    void handlePairing() {
+        if (!pairStatus.equals(loggedStatus)) { loggedStatus = pairStatus; Log.i(TAG, "pair: " + pairStatus); }
         long now = System.currentTimeMillis();
         if (now - lastAction < 900) return;
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return;
+        if (root == null || root.getPackageName() == null || !Cfg.isStreamPkg(this, root.getPackageName().toString())) return;
         String pkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
         String host = Cfg.host(this);
 
@@ -145,12 +168,22 @@ public class KeyService extends AccessibilityService {
             new Thread(() -> serverPair(pin)).start();
             return;
         }
+        // a2) an error dialog while pairing (timeout, "unexpected end of stream", failed): dismiss it and try again
+        if (dialogTitle(root) != null && Pattern.compile("(?i)(fail|error|not paired|unexpected|timed out)").matcher(all).find() && !all.contains("PIN")) {
+            clickButton(root, "button1"); lastAction = now; pinSent = false; pairStatus = "Retrying…";
+            return;
+        }
         // b) app list shown -> paired, done
         if (!byId(root, pkg, "appListText").isEmpty()) {
             pairing = false; pairStatus = "Paired ✓"; toast("VMDroid: paired with your server");
             Cfg.p(this).edit().putBoolean("paired", true).apply();
             performGlobalAction(GLOBAL_ACTION_BACK);
-            h.postDelayed(() -> startActivity(new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)), 600);
+            final String pend = Cfg.p(this).getString("pending_pkg", null);
+            Cfg.p(this).edit().remove("pending_pkg").apply();
+            h.postDelayed(() -> {
+                if (pend != null) startActivity(new Intent("com.vmdroid.nav.LAUNCH").setClass(this, Launch.class).putExtra("pkg", pend).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                else startActivity(new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+            }, 700);
             return;
         }
         // c) "add PC manually" dialog -> type the address, confirm
@@ -177,7 +210,7 @@ public class KeyService extends AccessibilityService {
         }
         // e) server not listed yet -> open "add PC manually"
         List<AccessibilityNodeInfo> add = byId(root, pkg, "manuallyAddPc");
-        if (!add.isEmpty() && add.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) { lastAction = now; pairStatus = "Opening 'add computer'…"; }
+        if (!add.isEmpty() && clickUp(add.get(0))) { lastAction = now; pairStatus = "Opening 'add computer'…"; }
     }
 
     /** Ask the server to confirm the PIN. The first device is approved at once; later ones need a tap on a set-up device or in the Hub. */
@@ -210,6 +243,26 @@ public class KeyService extends AccessibilityService {
             }
         }
         pairing = false; pairStatus = "No answer. Try again."; toast(pairStatus);
+    }
+
+    /** Artemis says "PC not paired" (new app, reset server, lost certificate): pair again by itself, then open what was asked for. */
+    long notPairedAt = 0;
+    void notPairedCheck() {
+        if (System.currentTimeMillis() - notPairedAt < 15000) return;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || dialogTitle(root) == null) return;
+        String all = collectText(root, new StringBuilder()).toString();
+        if (!all.toLowerCase().contains("not paired")) return;
+        notPairedAt = System.currentTimeMillis();
+        Log.i(TAG, "Artemis says not paired: pairing again");
+        clickButton(root, "button1");
+        Cfg.p(this).edit().putBoolean("paired", false).apply();
+        if (Cfg.p(this).getString("pending_pkg", null) == null) Cfg.p(this).edit().putString("pending_pkg", Cfg.p(this).getString("last_pkg", "")).apply();
+        startPairing(); toast("VMDroid: pairing with your server…");
+        h.postDelayed(() -> {
+            Intent i = new Intent(); i.setComponent(new android.content.ComponentName(Cfg.artemisPkg(this), "com.limelight.PcView"));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP); startActivity(i);
+        }, 500);
     }
 
     // ---------------------------------------------------------------- apply a quality preset by driving Artemis' settings
@@ -265,7 +318,7 @@ public class KeyService extends AccessibilityService {
                 case 0: // open settings
                     if (!root.findAccessibilityNodeInfosByText("Video Settings").isEmpty()) { applyNext("Video settings…"); break; }
                     List<AccessibilityNodeInfo> b = byId(root, pkg, "settingsButton");
-                    if (!b.isEmpty()) b.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    if (!b.isEmpty()) clickUp(b.get(0));
                     break;
                 case 1: // expand "Advanced" under Video Settings
                     if (findTitle(root, "Custom Resolution") != null || findTitle(root, "Video frame pacing") != null) { applyNext(null); break; }
@@ -355,9 +408,9 @@ public class KeyService extends AccessibilityService {
         }
         return null;
     }
-    static boolean clickButton(AccessibilityNodeInfo root, String id) {
+    boolean clickButton(AccessibilityNodeInfo root, String id) {
         List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId("android:id/" + id);
-        return !l.isEmpty() && l.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        return !l.isEmpty() && clickUp(l.get(0));
     }
     /** Open a preference by title (phase 0), then act on its dialog (phase 1). Returns true when the dialog is closed again. */
     boolean openPref(AccessibilityNodeInfo root, String title) {
@@ -426,15 +479,25 @@ public class KeyService extends AccessibilityService {
         if (n.getClassName() != null && n.getClassName().toString().equals(cls)) out.add(n);
         for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), cls, out);
     }
-    static boolean clickText(AccessibilityNodeInfo root, String t) {
+    boolean clickText(AccessibilityNodeInfo root, String t) {
         for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(t)) {
             if (n.getText() != null && n.getText().toString().equalsIgnoreCase(t) && clickUp(n)) return true;
         }
         return false;
     }
-    static boolean clickUp(AccessibilityNodeInfo n) {
-        for (int i = 0; n != null && i < 5; i++, n = n.getParent()) if (n.isClickable()) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-        return false;
+    /** Click a node; if neither it nor a parent accepts an accessibility click, tap its centre with a real touch gesture. */
+    boolean clickUp(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo start = n;
+        for (int i = 0; n != null && i < 5; i++, n = n.getParent())
+            if (n.isClickable() && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+        return start != null && tap(start);
+    }
+    boolean tap(AccessibilityNodeInfo n) {
+        android.graphics.Rect r = new android.graphics.Rect(); n.getBoundsInScreen(r);
+        if (r.isEmpty()) return false;
+        android.graphics.Path p = new android.graphics.Path(); p.moveTo(r.exactCenterX(), r.exactCenterY());
+        return dispatchGesture(new android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(p, 0, 60)).build(), null, null);
     }
 
     @Override public void onInterrupt() {}

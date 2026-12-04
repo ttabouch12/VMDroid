@@ -27,6 +27,7 @@ public class Hub extends Activity {
             {"mic", "Microphone", "Server apps can use this device's microphone (only while they record)"},
             {"rotation", "Rotation", "Turning this device rotates the server's Android (experimental)"}};
     final Handler h = new Handler(Looper.getMainLooper());
+    Switch approval;
     LinearLayout root, devices, tiles; TextView server, notifState;
     String lastJson = "";
     boolean resumed;
@@ -81,6 +82,13 @@ public class Hub extends Activity {
         Button nb = button("Notification access settings"); nb.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         nb.setTextColor(accent); nb.setBackgroundColor(Color.TRANSPARENT); nb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); nb.setPadding(0, 0, 0, 0);
         nl.addView(nb); root.addView(card(nl));
+        root.addView(section("Pairing"));
+        LinearLayout pl = new LinearLayout(this); pl.setOrientation(LinearLayout.VERTICAL);
+        approval = new Switch(this); approval.setText("Ask before a new device can pair"); approval.setTextColor(fg); approval.setTextSize(16);
+        approval.setOnCheckedChangeListener((sw, on) -> { if (sw.isPressed()) set("", "server.require_approval", on); });
+        pl.addView(approval);
+        pl.addView(label("Off: phones and tablets on your home network or Tailscale pair by themselves. On: you tap Allow here or on a device that is already set up.", 12, dim));
+        root.addView(card(pl));
         root.addView(section("Devices"));
         devices = new LinearLayout(this); devices.setOrientation(LinearLayout.VERTICAL); root.addView(devices);
         setContentView(sv);
@@ -112,6 +120,7 @@ public class Hub extends Activity {
         if (sv.has("temp_c")) addTile("Temp", sv.optInt("temp_c") + "°C");
         renderPairs(s.optJSONArray("pairing"));
         loginCard(s.optBoolean("has_login", true));
+        if (!approval.isPressed() && approval.isChecked() != s.optBoolean("require_approval")) approval.setChecked(s.optBoolean("require_approval"));
         server.setText("Streaming service: " + sv.optString("sunshine", "?")
                 + (ap.has("w") ? "\nScreen now: " + ap.optInt("w") + "×" + ap.optInt("h") + " at " + ap.optInt("density") + " dpi" : "")
                 + (s.optBoolean("mic_in_use") ? "\n🎙 An app is using the microphone" : ""));

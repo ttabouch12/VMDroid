@@ -18,6 +18,15 @@ public class Launch extends Activity {
             finish(); return;
         }
         final String pkg = getIntent().getStringExtra("pkg");
+        if (pkg != null) Cfg.p(this).edit().putString("last_pkg", pkg).apply();
+        if (!Cfg.p(this).getBoolean("paired", false) && KeyService.instance != null && Cfg.artemisPkg(this) != null) {
+            // not paired yet: pair first (automatic on the home network), then this app opens by itself
+            Cfg.p(this).edit().putString("pending_pkg", pkg == null ? "" : pkg).apply();
+            KeyService.startPairing();
+            Intent i = new Intent(); i.setComponent(new ComponentName(Cfg.artemisPkg(this), "com.limelight.PcView"));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i);
+            finish(); return;
+        }
         final SharedPreferences p = Cfg.p(this);
         final String host = Cfg.live(this);
         LinkService.start(this, true);

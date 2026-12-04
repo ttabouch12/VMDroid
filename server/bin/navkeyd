@@ -129,6 +129,8 @@ def paired_names():
     return [d.get("name") for d in st.get("root", st).get("named_devices", [])]
 
 pairs = {}                      # rid -> request
+SETTINGS = f"{STATE}/settings.json"
+def settings(): return jload(SETTINGS, {}) or {}
 def pair_request(m, addr):
     rid = secrets.token_hex(4)
     r = {"rid": rid, "id": safe_id(m.get("id", "")), "name": str(m.get("name", "device"))[:40], "pin": re.sub(r"\D", "", str(m.get("pin", "")))[:4],
@@ -136,7 +138,12 @@ def pair_request(m, addr):
     if len(r["pin"]) != 4: return {"state": "bad_pin"}
     if not jload(LOGIN): return {"state": "no_login"}
     pairs[rid] = r
+    import ipaddress
+    try: ip = ipaddress.ip_address(addr.replace("::ffff:", "")); local = ip.is_private or ip in ipaddress.ip_network("100.64.0.0/10")
+    except Exception: local = False
     if not paired_names(): bg(pair_answer, rid, True, "first device")            # nothing paired yet: the first device is the owner
+    elif local and not settings().get("require_approval", False):
+        bg(pair_answer, rid, True, "home network")                               # default: devices on the LAN / tailnet pair straight away
     else:
         for i, l in list(links.items()):
             if l.trusted: l.send({"t": "pair_req", "rid": rid, "name": r["name"]})
@@ -394,6 +401,7 @@ def state():
         devs.append(p)
     pend = [{"rid": r["rid"], "name": r["name"]} for r in pairs.values() if r["state"] == "waiting" and time.time() - r["ts"] < 300]
     return {"active": active_id(), "devices": devs, "server": server_stats(), "mic_in_use": mic_on[0], "pairing": pend,
+            "require_approval": settings().get("require_approval", False),
             "has_login": os.path.exists(LOGIN)}
 
 def set_value(m):
@@ -401,6 +409,8 @@ def set_value(m):
     if k.startswith("features.") and k[9:] in FEATURES: p["features"][k[9:]] = bool(v)
     elif k == "density": p["density"] = int(v) if v else None
     elif k == "name": p["name"] = str(v)[:40]
+    elif k == "server.require_approval":
+        st = settings(); st["require_approval"] = bool(v); json.dump(st, open(SETTINGS, "w")); return
     elif k == "forget":
         try: os.remove(f"{DEVDIR}/{p['id']}.json")
         except Exception: pass

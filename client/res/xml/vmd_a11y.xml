@@ -4,5 +4,6 @@
   android:accessibilityFlags="flagRequestFilterKeyEvents|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows|flagRequestAccessibilityButton"
   android:canRequestFilterKeyEvents="true"
   android:canRetrieveWindowContent="true"
+  android:canPerformGestures="true"
   android:notificationTimeout="100"
   android:description="@string/vmd_desc"/>

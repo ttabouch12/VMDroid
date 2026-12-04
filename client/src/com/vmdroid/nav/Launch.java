@@ -10,9 +10,38 @@ import org.json.JSONObject;
 
 /** Home-screen icon target: tell the server which device this is, open the app there, jump into the stream. */
 public class Launch extends Activity {
+    android.widget.TextView sub;
+
+    /** Android-style splash: the app's icon on black, scaling in, while the stream starts behind it. */
+    void splash(String pkg) {
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(android.graphics.Color.BLACK);
+        android.widget.LinearLayout col = new android.widget.LinearLayout(this);
+        col.setOrientation(android.widget.LinearLayout.VERTICAL); col.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        float d = getResources().getDisplayMetrics().density;
+        final android.widget.ImageView iv = new android.widget.ImageView(this);
+        android.graphics.Bitmap bm = Cfg.cachedIcon(this, pkg);
+        if (bm != null) iv.setImageBitmap(bm); else iv.setImageResource(android.R.drawable.sym_def_app_icon);
+        col.addView(iv, new android.widget.LinearLayout.LayoutParams((int) (112 * d), (int) (112 * d)));
+        sub = new android.widget.TextView(this); sub.setTextColor(0x99FFFFFF); sub.setTextSize(13); sub.setGravity(android.view.Gravity.CENTER);
+        sub.setPadding(0, (int) (20 * d), 0, 0); col.addView(sub);
+        root.addView(col, new android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER));
+        setContentView(root);
+        iv.setScaleX(0.82f); iv.setScaleY(0.82f); iv.setAlpha(0f);
+        iv.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260).setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        if (bm == null && pkg != null && !pkg.isEmpty()) new Thread(() -> {     // first launch: fetch the real icon
+            android.graphics.Bitmap f = Cfg.fetchIcon(this, pkg);
+            if (f != null) runOnUiThread(() -> iv.setImageBitmap(f));
+        }).start();
+        // the status line only shows up if things are slow
+        sub.postDelayed(() -> { if (sub.getText().length() == 0) sub.setText("Connecting…"); }, 1500);
+    }
+    void status(String t) { runOnUiThread(() -> { if (sub != null) sub.setText(t); }); }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         final String preset = getIntent().getStringExtra("preset");
+        if (preset == null) splash(getIntent().getStringExtra("pkg"));
         if (preset != null) {                         // apply a quality preset (also usable from automation apps)
             if (!KeyService.startApply(Preset.get(preset))) startActivity(new Intent(this, Main.class));
             finish(); return;
@@ -21,7 +50,7 @@ public class Launch extends Activity {
         if (pkg != null) Cfg.p(this).edit().putString("last_pkg", pkg).apply();
         if (!Cfg.p(this).getBoolean("paired", false) && Cfg.merged()) {
             // one app, not paired yet: pair silently, then open the app
-            Toast.makeText(this, "Pairing with your server…", Toast.LENGTH_SHORT).show();
+            status("Pairing with your server…");
             new Thread(() -> {
                 String err = Cfg.directPair(this);
                 runOnUiThread(() -> {
@@ -50,9 +79,11 @@ public class Launch extends Activity {
             // the stream size this launch will ask for, so the server can end a session that has a different size
             String want = (Cfg.merged() || !Cfg.p(this).getString("preset", "").isEmpty()) ? Preset.forApp(this, getIntent().getStringExtra("pkg")).resolution(this).replace("x", " ") : "";
             String r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2] + (want.isEmpty() ? "" : " " + want), 8000);
+            // the server ended the old session (new size or another device had it): close its frozen stream screen first
+            if (r != null && (r.contains("resized") || r.contains("handoff")) && LinkService.finishGame()) android.os.SystemClock.sleep(900);
             if (r == null && !Cfg.p(this).getString("wol_mac", "").isEmpty()) {
                 // server asleep or off: wake it and give it time to come up
-                runOnUiThread(() -> Toast.makeText(this, "Waking your server…", Toast.LENGTH_LONG).show());
+                status("Waking your server…");
                 Cfg.wake(this);
                 for (int i = 0; i < 12 && r == null; i++) r = Cfg.udpAsk(host, "ACTIVE " + Cfg.deviceId(this) + " " + s[0] + " " + s[1] + " " + s[2], 5000);
             }
@@ -92,10 +123,8 @@ public class Launch extends Activity {
         i.putExtra("HDR", false);
         i.putExtra("AppUUID", "");
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try { startActivity(i); } catch (Exception e) {
-            Toast.makeText(this, "Artemis not ready: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
-        finish();
-        overridePendingTransition(0, 0);
+        try { startActivity(i); overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out); }
+        catch (Exception e) { Toast.makeText(this, "Artemis not ready: " + e.getMessage(), Toast.LENGTH_LONG).show(); finish(); }
+        // the splash stays until the stream covers it (noHistory removes it once it is hidden)
     }
 }

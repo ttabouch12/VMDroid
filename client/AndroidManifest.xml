@@ -14,6 +14,7 @@
   <uses-permission android:name="android.permission.VIBRATE"/>
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
   <uses-permission android:name="android.permission.REORDER_TASKS"/>
+  <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
   <queries>
     <package android:name="com.limelight.noir"/>
     <package android:name="com.limelight"/>
@@ -25,7 +26,7 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
-    <activity android:name="com.vmdroid.nav.Launch" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"
+    <activity android:name="com.vmdroid.nav.Launch" android:exported="true" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
         android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="">
       <intent-filter>
         <action android:name="com.vmdroid.nav.LAUNCH"/>
@@ -40,6 +41,24 @@
       </intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/vmd_widget_info"/>
     </receiver>
+    <activity android:name="com.vmdroid.nav.ServerInstall" android:exported="true" android:label="Install on server"
+        android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:noHistory="true">
+      <intent-filter android:label="Install on server">
+        <action android:name="android.intent.action.SEND"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <data android:mimeType="application/vnd.android.package-archive"/>
+      </intent-filter>
+      <intent-filter android:label="Install on server">
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <data android:scheme="content" android:mimeType="application/vnd.android.package-archive"/>
+      </intent-filter>
+      <intent-filter android:label="Open on server">
+        <action android:name="android.intent.action.SEND"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <data android:mimeType="text/plain"/>
+      </intent-filter>
+    </activity>
     <receiver android:name="com.vmdroid.nav.PairAction" android:exported="false"/>
     <receiver android:name="com.vmdroid.nav.BootReceiver" android:exported="true">
       <intent-filter>

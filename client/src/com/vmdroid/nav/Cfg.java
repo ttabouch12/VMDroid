@@ -132,6 +132,20 @@ final class Cfg {
         } catch (Exception ignored) {}
     }
 
+    /** Server app icons, cached on this device for the launch splash and shortcuts. */
+    static android.graphics.Bitmap cachedIcon(Context c, String pkg) {
+        if (pkg == null || pkg.isEmpty() || !pkg.matches("[\\w.]+")) return null;
+        java.io.File f = new java.io.File(c.getCacheDir(), "icon_" + pkg + ".png");
+        return f.exists() ? android.graphics.BitmapFactory.decodeFile(f.getPath()) : null;
+    }
+    static android.graphics.Bitmap fetchIcon(Context c, String pkg) {
+        if (pkg == null || !pkg.matches("[\\w.]+")) return null;
+        byte[] png = get("http://" + live(c) + ":" + HTTP_PORT + "/icon/" + pkg, 3000);
+        if (png == null) return null;
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(c.getCacheDir(), "icon_" + pkg + ".png"))) { o.write(png); } catch (Exception ignored) {}
+        return android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+    }
+
     static String deviceName() {
         String m = android.os.Build.MODEL, b = android.os.Build.MANUFACTURER;
         return (m.toLowerCase().startsWith(b.toLowerCase()) ? m : b.substring(0, 1).toUpperCase() + b.substring(1) + " " + m);

@@ -91,6 +91,19 @@ def apply_profile(dev_id, force=False):
     subprocess.run(args, env=ENV, timeout=30)
     log("profile applied", p["id"], W, H)
 
+nav_mode = [None]
+def apply_nav(dev_id):
+    """Gesture-navigation phones get the server Android's own 3-button bar in the stream; button devices get no bar."""
+    want = "buttons" if profile(dev_id).get("gesture_nav") else "none"
+    if nav_mode[0] == want: return
+    if want == "buttons":
+        adb("cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton; "
+            "cmd overlay disable org.lineageos.overlay.customization.navbar.nohint")
+    else:
+        adb("cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural; "
+            "cmd overlay enable org.lineageos.overlay.customization.navbar.nohint")
+    nav_mode[0] = want; log("nav bar:", want, "for", dev_id)
+
 def on_focus(dev_id):
     """A device's stream window became visible (fresh launch or resume)."""
     p = profile(dev_id)
@@ -102,6 +115,7 @@ def on_focus(dev_id):
     if lr and time.time() - lr.get("ts", 0) < 90 and active_id() != dev_id and not announced and not by_ip:
         p["last_w"], p["last_h"] = lr["w"], lr["h"]; save_profile(p)    # that launch was really this device's
     apply_profile(dev_id)
+    apply_nav(dev_id)
     push_battery(dev_id)
 
 # ---------------------------------------------------------------- pairing without typing the Sunshine login
@@ -219,7 +233,7 @@ def handle(link, m):
         try: link.ip = link.sock.getpeername()[0].replace("::ffff:", "")
         except Exception: link.ip = None
         p = profile(link.id)
-        for k in ("model", "w", "h", "dpi", "ver"):
+        for k in ("model", "w", "h", "dpi", "ver", "gesture_nav"):
             if k in m: p[k] = m[k]
         p.setdefault("name", m.get("model", link.id)); p["last_seen"] = int(time.time())
         tok = str(m.get("token", ""))
@@ -345,6 +359,30 @@ def app_watch():
                 subprocess.run(["systemctl", "restart", "sunshine-android"], timeout=60); pending = False; log("Sunshine reloaded for new apps")
         except Exception as e: log("app_watch:", e)
 
+def session_watch():
+    """When a stream ends and nobody reconnects within a few seconds, close the session: the next device then gets a
+    fresh launch with its own size and text density instead of resuming the previous device's."""
+    while True:
+        try:
+            p = subprocess.Popen(["journalctl", "-u", "sunshine-android", "-f", "-n", "0", "-o", "cat"], stdout=subprocess.PIPE, text=True)
+            pending = [0]
+            def closer(token):
+                time.sleep(8)
+                if pending[0] == token and not streaming_now():
+                    end_session(); applied_reset()
+            for line in p.stdout:
+                if "CLIENT DISCONNECTED" in line:
+                    pending[0] += 1; bg(closer, pending[0])
+                elif "CLIENT CONNECTED" in line:
+                    pending[0] += 1
+        except Exception as e: log("session_watch:", e)
+        time.sleep(3)
+
+def applied_reset():
+    try: os.remove(f"{STATE}/applied.json")
+    except Exception: pass
+    log("session ended: size reset for the next device")
+
 mic_on = [False]
 def ensure_mic_source():
     """A PipeWire source fed from a FIFO; it is Android's default (and only real) microphone."""
@@ -403,6 +441,76 @@ def state():
     return {"active": active_id(), "devices": devs, "server": server_stats(), "mic_in_use": mic_on[0], "pairing": pend,
             "require_approval": settings().get("require_approval", False),
             "has_login": os.path.exists(LOGIN)}
+
+def admin(m):
+    """Server tools for set-up devices (token required): restart parts, diagnostics, logs."""
+    p = profile(m.get("id", ""))
+    if not p.get("token") or not hmac.compare_digest(str(m.get("token", "")), p["token"]): return {"ok": False, "error": "not allowed"}
+    a = m.get("action")
+    sh = lambda c: subprocess.run(["bash", "-c", c], capture_output=True, text=True, timeout=60, env=ENV).stdout
+    if a == "restart_stream":
+        bg(lambda: subprocess.run(["systemctl", "restart", "sunshine-android"])); return {"ok": True, "text": "Streaming service restarting (about 5 s)."}
+    if a == "restart_android":
+        bg(lambda: (subprocess.run(["systemctl", "stop", "sunshine-android"]), subprocess.run(["systemctl", "restart", "android-session"]),
+                    time.sleep(45), subprocess.run(["systemctl", "start", "sunshine-android"])))
+        return {"ok": True, "text": "Android is restarting (about 1 minute)."}
+    if a == "reboot":
+        bg(lambda: (time.sleep(2), subprocess.run(["systemctl", "reboot"]))); return {"ok": True, "text": "Server container is rebooting (about 2 minutes)."}
+    if a == "logs":
+        return {"ok": True, "text": sh("echo '== streaming'; journalctl -u sunshine-android -n 40 --no-pager -o cat | grep -v 'bitrate is 1000000';"
+                                       "echo; echo '== VMDroid'; journalctl -u navkeyd -n 30 --no-pager -o cat; echo; echo '== screen'; tail -8 /var/log/vmdroid.log")[-12000:]}
+    if a == "diag":
+        st = server_stats()
+        t = sh("for u in android-session sunshine-android navkeyd touchproxy waydroid-container tailscaled ssh; do printf '%-20s %s\n' $u $(systemctl is-active $u); done;"
+               'echo; waydroid status 2>/dev/null | head -4; echo; uptime -p; df -h / | tail -1 | awk \'{print "disk: "$3" used of "$2}\';'
+               'echo "tailscale: $(tailscale ip -4 2>/dev/null || echo off)";'
+               "echo; journalctl -u sunshine-android -n 300 --no-pager -o cat | grep -e 'CLIENT' -e 'Resolution' -e 'bitrate is' | grep -v 'is 1000000' | tail -4")
+        t += f"\nCPU {st.get('cpu', '?')}%  RAM {st.get('ram_used_mb', 0)}/{st.get('ram_total_mb', 0)} MB  {st.get('temp_c', '?')} °C\n"
+        t += f"screen now: {st.get('applied', {}).get('w')}x{st.get('applied', {}).get('h')} @ {st.get('applied', {}).get('density')} dpi, nav bar: {nav_mode[0]}\n"
+        t += "linked devices: " + ", ".join(links.keys()) + "\n"
+        t += "Android adb: " + ("ok" if adb("echo ok").strip() == "ok" else "NOT reachable") + "\n"
+        return {"ok": True, "text": t}
+    return {"ok": False, "error": "unknown action"}
+
+UPLOADS = "/root/uploads"
+def install_upload(h, q):
+    """PUT /install?id=&token=&sid=&part=&parts=&name= : one APK file (base or split). Installs when the last part arrives."""
+    g = lambda k: q.get(k, [""])[0]
+    p = profile(g("id"))
+    if not p.get("token") or not hmac.compare_digest(g("token"), p["token"]): return {"ok": False, "error": "not allowed"}
+    sid = re.sub(r"[^\w]", "", g("sid"))[:32] or "x"; part = int(g("part") or 0); parts = int(g("parts") or 1)
+    d = f"{UPLOADS}/{sid}"; os.makedirs(d, exist_ok=True)
+    n = int(h.headers.get("Content-Length", 0))
+    if n > 2_000_000_000: return {"ok": False, "error": "too big"}
+    with open(f"{d}/{part:02d}.apk", "wb") as f:
+        while n > 0:
+            b = h.rfile.read(min(n, 1 << 20))
+            if not b: break
+            f.write(b); n -= len(b)
+    if len(glob.glob(f"{d}/*.apk")) < parts: return {"ok": True, "state": "uploading"}
+    files = sorted(glob.glob(f"{d}/*.apk"))
+    for f in files: subprocess.run([ADB, "-s", target(), "push", f, f"/data/local/tmp/vmd_{os.path.basename(f)}"], capture_output=True, timeout=600)
+    remote = " ".join(f"/data/local/tmp/vmd_{os.path.basename(f)}" for f in files)
+    sm = re.search(r"\[(\d+)\]", adb("pm install-create -r -g")); out = sm.group(1) if sm else ""
+    if out:
+        for i, f in enumerate(files): adb(f"pm install-write {out} p{i} /data/local/tmp/vmd_{os.path.basename(f)}")
+        res = adb(f"pm install-commit {out}")
+    else: res = adb(f"pm install -r -g {remote}")
+    adb(f"rm -f {remote}"); shutil.rmtree(d, ignore_errors=True)
+    ok = "Success" in res
+    log("install", g("name"), "->", res.strip()[:200])
+    return {"ok": ok, "state": "installed" if ok else "failed", "text": res.strip()[:300]}
+
+def open_store(m):
+    """Open a Play Store page (package name or link) inside the server's Android."""
+    p = profile(m.get("id", ""))
+    if not p.get("token") or not hmac.compare_digest(str(m.get("token", "")), p["token"]): return {"ok": False, "error": "not allowed"}
+    mm = re.search(r"id=([\w.]+)", str(m.get("link", ""))) or re.fullmatch(r"([\w.]+)", str(m.get("link", "")))
+    if not mm: return {"ok": False, "error": "no app in that link"}
+    if not full_ui():
+        subprocess.Popen(["waydroid", "show-full-ui"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1.5)
+    adb(f"am start -a android.intent.action.VIEW -d market://details?id={mm.group(1)} com.android.vending")
+    return {"ok": True, "pkg": mm.group(1)}
 
 def set_value(m):
     p = profile(m.get("id", "")); k, v = m.get("key", ""), m.get("value")
@@ -500,11 +608,17 @@ class H(BaseHTTPRequestHandler):
         if path.startswith("/icon/") and re.fullmatch(r"[\w.]+", path[6:]) and os.path.exists(f"{ICONS}/{path[6:]}.png"):
             return self.reply(open(f"{ICONS}/{path[6:]}.png", "rb").read(), "image/png")
         self.reply(b"", "text/plain", 404)
+    def do_PUT(self):
+        u = urlparse(self.path)
+        if u.path == "/install": return self.reply(install_upload(self, parse_qs(u.query)))
+        self.reply({"ok": False}, code=404)
     def do_POST(self):
         try: m = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20)) or b"{}")
         except Exception: return self.reply({"ok": False}, code=400)
         from_android = self.client_address[0].startswith("192.168.240.")     # the server's own Android (Hub app)
         if self.path == "/pair": return self.reply(pair_request(m, self.client_address[0]))
+        if self.path == "/admin": return self.reply(admin(m))
+        if self.path == "/store": return self.reply(open_store(m))
         if self.path == "/login" and from_android: return self.reply({"ok": save_login(str(m.get("user", "")), str(m.get("pass", "")))})
         if self.path == "/pair/answer" and from_android: bg(pair_answer, str(m.get("rid")), bool(m.get("allow")), "hub"); return self.reply({"ok": True})
         if self.path in ("/set", "/notif", "/notif_rm", "/pair/answer") and not from_android and not self.client_address[0].startswith("127."):
@@ -534,18 +648,20 @@ def activate(parts, addr):
     want = (int(parts[5]), int(parts[6])) if len(parts) >= 7 and parts[5].isdigit() and parts[6].isdigit() else None
     old = active_id()
     applied = jload(f"{STATE}/applied.json", {})
+    resized = False
     if want and old == dev["id"] and (applied.get("w"), applied.get("h")) != want:
         # same device, different size (new preset, per-app quality): a resumed session would keep the old size
-        log("size change", applied.get("w"), applied.get("h"), "->", want); end_session()
+        log("size change", applied.get("w"), applied.get("h"), "->", want); end_session(); resized = True
     json.dump(dev, open(PROF, "w")); json.dump({"ts": time.time()}, open(f"{STATE}/active_ts.json", "w"))
     p = profile(dev["id"]); p.update({k: dev[k] for k in ("w", "h", "dpi")}); save_profile(p)
     if old and old != dev["id"]:
         subprocess.run(["systemctl", "restart", "sunshine-android"])   # hand-off: end the other device's stream
         time.sleep(1.5); sunshine_up()
-    s.sendto(b"READY " + (b"handoff" if old and old != dev["id"] else b"same"), addr)
+    s.sendto(b"READY " + (b"handoff" if old and old != dev["id"] else b"resized" if resized else b"same"), addr)
+    apply_nav(dev["id"])
     push_battery(dev["id"])
 
-for fn in (link_server, vib_watch, clip_watch, mic_watch, app_watch): bg(fn)
+for fn in (link_server, vib_watch, clip_watch, mic_watch, app_watch, session_watch): bg(fn)
 bg(lambda: ThreadingHTTPServer(("0.0.0.0", 47556), H).serve_forever())
 while True:
     data, addr = s.recvfrom(256)

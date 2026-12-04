@@ -15,14 +15,15 @@ final class Preset {
             new Preset("sharp", "Sharp", "Full resolution, 50 fps, 40 Mbit/s. Sharpest picture older decoders can keep up with.", 1f, 50, 40),
             new Preset("native", "Native 60", "Full resolution, 60 fps, 40 Mbit/s. For newer devices.", 1f, 60, 40),
             new Preset("max", "Maximum", "Full resolution, 60 fps forced, 80 Mbit/s. Needs strong 5 GHz Wi-Fi.", 1f, 60, 80),
-            new Preset("saver", "Data saver", "¾ resolution, 60 fps, 15 Mbit/s. For Tailscale or mobile data.", 0.75f, 60, 15)};
+            new Preset("saver", "Data saver", "¾ resolution, 60 fps, 15 Mbit/s. For Tailscale or mobile data.", 0.75f, 60, 15),
+            new Preset("ultra", "Ultra low", "½ resolution, 60 fps, 6 Mbit/s. Smoothest on weak mobile data.", 0.5f, 60, 6)};
 
     static Preset get(String key) { for (Preset p : ALL) if (p.key.equals(key)) return p; return ALL[0]; }
 
-    /** "WxH" in portrait, rounded to multiples of 8 (encoders like that). */
+    /** "WxH" in portrait, in multiples of 16: other sizes get padded and rescaled by the encoder (blurry, wrong size). */
     String resolution(Context c) {
         int[] s = Cfg.screen(c);
-        int w = Math.round(s[0] * scale / 8) * 8, h = Math.round(s[1] * scale / 8) * 8;
+        int w = Math.round(s[0] * scale / 16) * 16, h = Math.round(s[1] * scale / 16) * 16;
         return w + "x" + h;
     }
 

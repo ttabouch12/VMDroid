@@ -133,7 +133,6 @@ public class KeyService extends AccessibilityService {
             else if (!p.equals("android") && !p.equals("com.android.systemui") && !p.equals(getPackageName())) { fgPkg = p; fgClass = c; }
             boolean st = streaming();
             if (st && !wasStreaming) onStreamFocus();
-            if (!st && wasStreaming && p.equals(homePkg())) Gestures.onLeftStreamToHome(this);   // home swipe on gesture phones
             wasStreaming = st;
         }
         if (e.getPackageName() == null || !Cfg.isStreamPkg(this, e.getPackageName().toString())) return;

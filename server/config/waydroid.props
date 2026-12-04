@@ -2,5 +2,5 @@
 ro.sf.lcd_density=320
 ro.hardware.gralloc=gbm
 ro.hardware.egl=mesa
-qemu.hw.mainkeys=1
+qemu.hw.mainkeys=0
 debug.velocitytracker.strategy=lsq2

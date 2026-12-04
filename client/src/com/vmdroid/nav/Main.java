@@ -106,7 +106,19 @@ public class Main extends Activity {
             c2.addView(pa, lp(-1, -2, 0, dp(6), 0, 0));
         }
         Button ap = secondary("Add more server apps to the home screen"); ap.setOnClickListener(v -> chooseApps()); c3.addView(ap, lp(-1, -2, 0, dp(14), 0, 0));
+        Button cp = secondary("Copy an app from this phone to the server"); cp.setOnClickListener(v -> copyApp()); c3.addView(cp, lp(-1, -2, 0, dp(6), 0, 0));
+        c3.addView(label("Tip: share any .apk or Play Store link to VMDroid to install it on the server.", 12, dim));
         Button sp = secondary("Check connection speed"); sp.setOnClickListener(v -> speedTest()); c3.addView(sp, lp(-1, -2, 0, dp(6), 0, 0));
+
+        // --- server tools
+        LinearLayout c7 = cardBox(l, "Server tools");
+        c7.addView(label("Restart parts of the server or see what is wrong. Only devices set up with this server can use these.", 13, dim));
+        row(c7, secondary("Diagnose", v -> admin("diag")), secondary("Logs", v -> admin("logs")));
+        row(c7, secondary("Restart streaming", v -> confirmAdmin("restart_stream", "Restart the streaming service? Open streams stop.")),
+                secondary("Restart Android", v -> confirmAdmin("restart_android", "Restart the server's Android? Takes about a minute.")));
+        row(c7, secondary("Reboot server", v -> confirmAdmin("reboot", "Reboot the whole server container? Takes about 2 minutes.")),
+                secondary("SSH", v -> openSsh()));
+        c7.addView(secondary("Sunshine web page", v -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + Cfg.live(this) + ":47990")))));
 
         // --- advanced (collapsed)
         TextView adv = label("Advanced ▾", 15, accent); adv.setPadding(dp(4), dp(22), 0, dp(8)); l.addView(adv);
@@ -259,10 +271,63 @@ public class Main extends Activity {
         new AlertDialog.Builder(this).setTitle("Stream quality")
                 .setSingleChoiceItems(names, sel, (d, w) -> pick[0] = w)
                 .setPositiveButton("Apply", (d, w) -> {
-                    if (KeyService.startApply(Preset.ALL[pick[0]])) say("Setting up Artemis… don't touch the screen for ~20 seconds.");
+                    LinkService.finishGame();
+                    if (KeyService.startApply(Preset.ALL[pick[0]])) say(Cfg.merged() ? KeyService.applyStatus : "Setting up Artemis… don't touch the screen for ~20 seconds.");
                     else toast("Install Artemis and turn on Accessibility first");
                 })
                 .setNegativeButton("Cancel", null).show();
+    }
+
+    void copyApp() {
+        android.content.pm.PackageManager pm = getPackageManager();
+        List<android.content.pm.ApplicationInfo> apps = new ArrayList<>();
+        for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0))
+            if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 && pm.getLaunchIntentForPackage(ai.packageName) != null
+                    && !ai.packageName.equals(getPackageName())) apps.add(ai);
+        java.util.Collections.sort(apps, (a, b) -> pm.getApplicationLabel(a).toString().compareToIgnoreCase(pm.getApplicationLabel(b).toString()));
+        String[] names = new String[apps.size()];
+        for (int i = 0; i < names.length; i++) names[i] = pm.getApplicationLabel(apps.get(i)).toString();
+        new AlertDialog.Builder(this).setTitle("Copy to the server").setItems(names, (d, w) -> {
+            say("Sending " + names[w] + " to your server…");
+            new Thread(() -> { ServerInstall.copyInstalled(getApplicationContext(), apps.get(w), names[w]); say("Done: check the notification"); }).start();
+        }).show();
+    }
+
+    void confirmAdmin(String action, String q) {
+        new AlertDialog.Builder(this).setMessage(q).setPositiveButton("Yes", (d, w) -> admin(action)).setNegativeButton("Cancel", null).show();
+    }
+
+    void admin(String action) {
+        say("Asking the server…");
+        new Thread(() -> {
+            String res = null;
+            try {
+                java.net.HttpURLConnection hc = (java.net.HttpURLConnection) new java.net.URL("http://" + Cfg.live(this) + ":" + Cfg.HTTP_PORT + "/admin").openConnection();
+                hc.setConnectTimeout(3000); hc.setReadTimeout(70000); hc.setDoOutput(true); hc.setRequestProperty("Content-Type", "application/json");
+                JSONObject o = new JSONObject().put("action", action).put("id", Cfg.deviceId(this)).put("token", Cfg.p(this).getString("token", ""));
+                try (OutputStream os = hc.getOutputStream()) { os.write(o.toString().getBytes()); }
+                JSONObject r = new JSONObject(new String(Cfg.readAll(hc.getInputStream())));
+                res = r.optBoolean("ok") ? r.optString("text") : "Refused: " + r.optString("error");
+            } catch (Exception e) { res = "Server not reachable: " + e.getMessage(); }
+            final String text = res;
+            h.post(() -> {
+                say("");
+                TextView tv = label(text, 12, fg); tv.setTypeface(Typeface.MONOSPACE); tv.setTextIsSelectable(true); tv.setPadding(dp(18), dp(12), dp(18), dp(12));
+                ScrollView sv = new ScrollView(this); sv.addView(tv);
+                new AlertDialog.Builder(this).setTitle(action.replace('_', ' ')).setView(sv).setPositiveButton("OK", null).show();
+            });
+        }).start();
+    }
+
+    void openSsh() {
+        String uri = "ssh://root@" + Cfg.live(this);
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri))); }
+        catch (Exception e) {
+            ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("ssh", "ssh root@" + Cfg.live(this)));
+            new AlertDialog.Builder(this).setTitle("SSH").setMessage("No SSH app found. Copied: ssh root@" + Cfg.live(this)
+                    + "\n\nInstall an SSH app (Termux, JuiceSSH, ConnectBot) and paste it there. The server's container accepts the root password or your SSH key.")
+                    .setPositiveButton("OK", null).show();
+        }
     }
 
     void perAppQuality() {

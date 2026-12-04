@@ -152,7 +152,8 @@ public class LinkService extends Service {
                     int[] scr = Cfg.screen(this);
                     write(new JSONObject().put("t", "hello").put("id", Cfg.deviceId(this)).put("model", Build.MODEL)
                             .put("w", scr[0]).put("h", scr[1]).put("dpi", scr[2]).put("ver", BuildConfigVer.NAME).put("sdk", Build.VERSION.SDK_INT)
-                            .put("token", Cfg.p(this).getString("token", "")).put("name", Cfg.deviceName()));
+                            .put("token", Cfg.p(this).getString("token", "")).put("name", Cfg.deviceName())
+                            .put("gesture_nav", Gestures.gestureNav(this)));
                     if (lastBatt != null) write(lastBatt);
                     new Thread(() -> AppSync.sync(this)).start();
                     updateStatus();
@@ -300,7 +301,7 @@ public class LinkService extends Service {
         final LinkService s; StreamOrientation(LinkService s) { this.s = s; }
         public void onActivityResumed(android.app.Activity a) {
             if (!a.getClass().getName().equals("com.limelight.Game")) return;
-            gameTask = a.getTaskId();
+            gameTask = a.getTaskId(); game = new java.lang.ref.WeakReference<>(a);
             if (s.on("rotation")) a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
             Gestures.wrapBack(a);
         }
@@ -312,6 +313,13 @@ public class LinkService extends Service {
         public void onActivityDestroyed(android.app.Activity a) { if (a.getClass().getName().equals("com.limelight.Game")) gameTask = -1; }
     }
     static volatile int gameTask = -1;
+    static volatile java.lang.ref.WeakReference<android.app.Activity> game;
+    /** One app: close the stream screen (its session ended on the server, e.g. new size). Returns true if one was open. */
+    static boolean finishGame() {
+        android.app.Activity a = game == null ? null : game.get();
+        if (a == null || a.isFinishing() || a.isDestroyed()) return false;
+        a.runOnUiThread(a::finish); return true;
+    }
 
     // ------------------------------------------------------------------ rotation while streaming
     void onOrient(int deg) {

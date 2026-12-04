@@ -1,5 +1,7 @@
 # VMDroid
 
+[![Support me on Ko-fi](https://img.shields.io/badge/Support%20me-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white&style=for-the-badge)](https://ko-fi.com/ttabouch12)
+
 **Give old tablets and phones a second life.** VMDroid runs Android apps on a home server (Proxmox) and streams
 them to any Android device on your network, so they feel installed there. The old device only decodes video and
 sends touches; the server does the work. A 2016 tablet with a beautiful AMOLED screen can run today's apps smoothly
@@ -326,3 +328,10 @@ VMDroid ties together a lot of excellent open-source work:
 VMDroid's own code (the scripts, the server services and the companion app) is MIT-licensed.
 Artemis, Moonlight, Sunshine and Waydroid keep their own licenses. The installer downloads them from their own
 projects and doesn't bundle them.
+
+## ☕ Support
+
+This project is free and always will be. If it saved you time, or gave an old device a second life,
+you can buy me a coffee. It's completely optional: stars, bug reports and pull requests help just as much.
+
+<a href="https://ko-fi.com/ttabouch12"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi" height="36"></a>
